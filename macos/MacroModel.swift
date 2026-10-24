@@ -32,24 +32,43 @@ struct MacroStep: Identifiable, Codable {
         }
     }
 }
+struct MacroRepeatKey: Identifiable, Codable {
+    var id = UUID()
+    var key: String
+    var intervalMS: Int
+    var pressMS: Int? = nil
+    enum CodingKeys: String, CodingKey { case key; case intervalMS = "interval_ms", pressMS = "press_ms" }
+    init(key: String, intervalMS: Int, pressMS: Int? = nil) {
+        self.key = key; self.intervalMS = intervalMS; self.pressMS = pressMS
+    }
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        key = try c.decode(String.self, forKey: .key)
+        intervalMS = try c.decode(Int.self, forKey: .intervalMS)
+        pressMS = try c.decodeIfPresent(Int.self, forKey: .pressMS)
+    }
+}
 struct MacroBinding: Identifiable, Codable {
     var id = UUID()
     var name: String? = nil
     var mouseButton: String
     var keys: [MacroStep]
+    var repeatKeys: [MacroRepeatKey] = []
     var intervalMS: Int? = nil
     var pressDurationMS: Int? = nil
-    enum CodingKeys: String, CodingKey { case name, keys; case mouseButton = "mouse_button", intervalMS = "interval_ms", pressDurationMS = "press_duration_ms" }
+    enum CodingKeys: String, CodingKey { case name, keys; case repeatKeys = "repeat_keys", mouseButton = "mouse_button", intervalMS = "interval_ms", pressDurationMS = "press_duration_ms" }
     var title: String { name?.isEmpty == false ? name! : "\(ButtonNames.title(mouseButton))宏" }
     // UUIDs are view identity only; storage remains compatible with the CLI.
-    init(name: String?, mouseButton: String, keys: [MacroStep], intervalMS: Int? = nil, pressDurationMS: Int? = nil) {
+    init(name: String?, mouseButton: String, keys: [MacroStep], intervalMS: Int? = nil, pressDurationMS: Int? = nil, repeatKeys: [MacroRepeatKey] = []) {
         self.name = name; self.mouseButton = mouseButton; self.keys = keys; self.intervalMS = intervalMS; self.pressDurationMS = pressDurationMS
+        self.repeatKeys = repeatKeys
     }
     init(from decoder: Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
         name = try c.decodeIfPresent(String.self, forKey: .name)
         mouseButton = ButtonNames.canonical(try c.decode(String.self, forKey: .mouseButton))
-        keys = try c.decode([MacroStep].self, forKey: .keys)
+        keys = try c.decodeIfPresent([MacroStep].self, forKey: .keys) ?? []
+        repeatKeys = try c.decodeIfPresent([MacroRepeatKey].self, forKey: .repeatKeys) ?? []
         intervalMS = try c.decodeIfPresent(Int.self, forKey: .intervalMS)
         pressDurationMS = try c.decodeIfPresent(Int.self, forKey: .pressDurationMS)
     }
@@ -155,7 +174,7 @@ final class MacroStore: ObservableObject {
     private var recordingBinding: UUID?
     let configURL: URL
     let engineURL: URL
-    init(configURL: URL = FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent(".config/mouse-macro/config.toml"), engineURL: URL = Bundle.main.bundleURL.appendingPathComponent("Contents/MacOS/mouse-macro")) {
+    init(configURL: URL = FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent(".config/mousehelper/config.toml"), engineURL: URL = Bundle.main.bundleURL.appendingPathComponent("Contents/MacOS/mouseHelper-engine")) {
         self.configURL = configURL; self.engineURL = engineURL
     }
     var selected: MacroBinding? { document.bindings.first { $0.id == selectedID } }
@@ -200,6 +219,17 @@ final class MacroStore: ObservableObject {
         }
     }
     func removeStep(_ id: UUID) { edit { $0.keys.removeAll { $0.id == id } } }
+    func addRepeatKey() {
+        edit { macro in
+            let used = Set(macro.repeatKeys.map { KeyNames.canonical($0.key) })
+            guard let key = (["r", "t"] + KeyNames.catalog.map { $0.key }).first(where: { !used.contains(KeyNames.canonical($0)) }) else { return }
+            macro.repeatKeys.append(MacroRepeatKey(key: key, intervalMS: key == "t" ? 10000 : 4000))
+        }
+    }
+    func updateRepeatKey(_ id: UUID, _ body: (inout MacroRepeatKey) -> Void) {
+        edit { macro in if let i = macro.repeatKeys.firstIndex(where: { $0.id == id }) { body(&macro.repeatKeys[i]) } }
+    }
+    func removeRepeatKey(_ id: UUID) { edit { $0.repeatKeys.removeAll { $0.id == id } } }
     func backend(_ arguments: [String], input: Data? = nil) throws -> Data {
         if let input = input, input.count > 4 * 1024 * 1024 { throw failure("宏内容过长，请减少按键事件。") }
         // Files avoid pipe deadlocks when a large recording is being converted.
@@ -219,11 +249,13 @@ final class MacroStore: ObservableObject {
         }
         return try Data(contentsOf: outURL)
     }
-    private func failure(_ message: String) -> NSError { NSError(domain: "MouseMacro", code: 1, userInfo: [NSLocalizedDescriptionKey: message]) }
+    private func failure(_ message: String) -> NSError { NSError(domain: "mouseHelper", code: 1, userInfo: [NSLocalizedDescriptionKey: message]) }
     private func friendly(_ diagnostic: String) -> String {
         if diagnostic.contains("Duplicate mouse") { return "一个鼠标按钮只能绑定一个宏，请选择其他按钮。" }
+        if diagnostic.contains("Duplicate repeat") { return "同一个宏中，每个独立循环按键只能添加一次。" }
         if diagnostic.contains("without a release") || diagnostic.contains("without down") || diagnostic.contains("Repeated key down") || diagnostic.contains("already held") { return "按下和松开事件没有正确配对，请检查顺序或重新录制。" }
-        if diagnostic.contains("Unknown key") { return "存在无法识别的按键，请重新选择按键。" }
+        if diagnostic.contains("Unknown key") || diagnostic.contains("Unknown repeat key") { return "存在无法识别的按键，请重新选择按键。" }
+        if diagnostic.contains("Repeat interval") || diagnostic.contains("Repeat key") { return "循环周期须在 1–600000 ms 之间，按住时长不能超过循环周期。" }
         if diagnostic.contains("Timing") { return "延时必须在 0–600000 毫秒之间。" }
         if diagnostic.contains("has no keys") { return "宏中还没有按键，请录制或添加按键后保存。" }
         return "无法读取或保存宏设置。请检查现有设置是否有效，以及应用是否有文件访问权限。"
@@ -242,7 +274,7 @@ final class MacroStore: ObservableObject {
     @discardableResult func save() -> Bool {
         finishCapture()
         guard loaded else { error = "设置尚未成功读取，请重新加载后再试。"; return false }
-        if let empty = document.bindings.first(where: { $0.keys.isEmpty }) { selectedID = empty.id; error = "“\(empty.title)”还没有按键，请录制或添加按键。"; return false }
+        if let empty = document.bindings.first(where: { $0.keys.isEmpty && $0.repeatKeys.isEmpty }) { selectedID = empty.id; error = "“\(empty.title)”还没有按键，请录制或添加循环按键。"; return false }
         do {
             let text = String(decoding: try backend(["--ui-encode"], input: JSONEncoder().encode(document)), as: UTF8.self)
             let current = FileManager.default.fileExists(atPath: configURL.path) ? try String(contentsOf: configURL, encoding: .utf8) : nil

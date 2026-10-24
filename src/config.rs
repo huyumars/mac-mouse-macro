@@ -14,8 +14,19 @@ pub struct Binding {
     pub mouse_button: String,
     #[serde(default)]
     pub keys: Vec<KeyConfig>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub repeat_keys: Vec<RepeatKey>,
     pub interval_ms: Option<u64>,
     pub press_duration_ms: Option<u64>,
+}
+
+#[derive(Debug, Deserialize, Serialize, Clone)]
+#[serde(deny_unknown_fields)]
+pub struct RepeatKey {
+    pub key: String,
+    pub interval_ms: u64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub press_ms: Option<u64>,
 }
 
 #[derive(Debug, Deserialize, Serialize, Clone)]
@@ -51,6 +62,14 @@ pub enum Action {
 pub struct ResolvedBinding {
     pub button: Button,
     pub actions: Vec<Action>,
+    pub repeats: Vec<ResolvedRepeat>,
+}
+
+#[derive(Debug, Clone)]
+pub struct ResolvedRepeat {
+    pub key: Key,
+    pub interval_ms: u64,
+    pub press_ms: u64,
 }
 
 #[derive(Debug, Deserialize, Serialize, Clone)]
@@ -83,6 +102,7 @@ impl Default for Config {
                 name: None,
                 mouse_button: "Left".into(),
                 keys: vec![KeyConfig::Simple("a".into())],
+                repeat_keys: vec![],
                 interval_ms: None,
                 press_duration_ms: None,
             }],
@@ -92,7 +112,7 @@ impl Default for Config {
 
 pub fn config_path() -> PathBuf {
     PathBuf::from(env::var_os("HOME").unwrap_or_else(|| ".".into()))
-        .join(".config/mouse-macro/config.toml")
+        .join(".config/mousehelper/config.toml")
 }
 
 pub fn parse_button(raw: &str) -> Result<Button, String> {
@@ -132,6 +152,7 @@ impl Config {
                         .keys
                         .clone()
                         .unwrap_or_else(|| vec![KeyConfig::Simple("a".into())]),
+                    repeat_keys: vec![],
                     interval_ms: None,
                     press_duration_ms: None,
                 },
@@ -156,11 +177,35 @@ impl Config {
             if result.iter().any(|b| b.button == button) {
                 return Err(format!("Duplicate mouse binding: {}", binding.mouse_button));
             }
-            if binding.keys.is_empty() {
+            if binding.keys.is_empty() && binding.repeat_keys.is_empty() {
                 return Err(format!("Binding {} has no keys", binding.mouse_button));
             }
             let press = timing(binding.press_duration_ms.unwrap_or(self.press_duration_ms))?;
             let gap = timing(binding.interval_ms.unwrap_or(self.interval_ms))?;
+            let mut repeats: Vec<ResolvedRepeat> = Vec::new();
+            for repeat in binding.repeat_keys {
+                let key = key_from_str(&repeat.key)
+                    .ok_or_else(|| format!("Unknown repeat key: {}", repeat.key))?;
+                let interval_ms = timing(repeat.interval_ms)?;
+                if interval_ms == 0 {
+                    return Err("Repeat interval must be between 1 and 600000 ms".into());
+                }
+                let press_ms = timing(repeat.press_ms.unwrap_or(press))?;
+                if press_ms > interval_ms {
+                    return Err(format!(
+                        "Repeat key {} press duration must not exceed its interval",
+                        repeat.key
+                    ));
+                }
+                if repeats.iter().any(|r| r.key == key) {
+                    return Err(format!("Duplicate repeat key: {}", repeat.key));
+                }
+                repeats.push(ResolvedRepeat {
+                    key,
+                    interval_ms,
+                    press_ms,
+                });
+            }
             let mut actions = Vec::new();
             let mut held = Vec::new();
             let recorded = binding
@@ -220,10 +265,14 @@ impl Config {
             // Yield between cycles even when all configured timings are zero.
             if recorded {
                 actions.push(Action::Wait(gap.max(1)));
-            } else if gap == 0 {
+            } else if !actions.is_empty() && gap == 0 {
                 actions.push(Action::Wait(1));
             }
-            result.push(ResolvedBinding { button, actions });
+            result.push(ResolvedBinding {
+                button,
+                actions,
+                repeats,
+            });
         }
         Ok(result)
     }
@@ -259,5 +308,51 @@ mod tests {
     fn recorded_chord() {
         let c = Config::parse("keys=[{key='ctrl',action='down',wait_ms=0},{key='a',action='down',wait_ms=10},{key='a',action='up',wait_ms=20},{key='ctrl',action='up',wait_ms=0}]").unwrap();
         assert_eq!(c.resolve().unwrap()[0].actions.len(), 9);
+    }
+    #[test]
+    fn repeat_only_bindings_inherit_press_and_round_trip() {
+        let text = "press_duration_ms=40\n[[bindings]]\nmouse_button='3'\nrepeat_keys=[{key='R',interval_ms=4000},{key='T',interval_ms=10000,press_ms=20}]";
+        let config = Config::parse(text).unwrap();
+        let resolved = config.resolve().unwrap();
+        assert!(resolved[0].actions.is_empty());
+        assert_eq!(resolved[0].repeats[0].key, Key::KeyR);
+        assert_eq!(resolved[0].repeats[0].press_ms, 40);
+        assert_eq!(resolved[0].repeats[1].interval_ms, 10000);
+        assert_eq!(resolved[0].repeats[1].press_ms, 20);
+        let encoded = toml::to_string(&config).unwrap();
+        let reloaded = Config::parse(&encoded).unwrap();
+        assert_eq!(reloaded.bindings[0].repeat_keys.len(), 2);
+
+        let local = Config::parse("press_duration_ms=40\n[[bindings]]\nmouse_button='3'\npress_duration_ms=25\nrepeat_keys=[{key='r',interval_ms=4000}]").unwrap();
+        assert_eq!(local.resolve().unwrap()[0].repeats[0].press_ms, 25);
+    }
+    #[test]
+    fn legacy_configs_do_not_gain_repeat_fields() {
+        let config = Config::parse("mouse_button='Left'\nkeys=['a']").unwrap();
+        assert!(config.resolve().unwrap()[0].repeats.is_empty());
+        assert!(config.normalized_bindings()[0].repeat_keys.is_empty());
+        let encoded = serde_json::to_string(&Config::default()).unwrap();
+        assert!(!encoded.contains("repeat_keys"));
+        let decoded: Config = serde_json::from_str(&encoded).unwrap();
+        assert!(decoded.resolve().unwrap()[0].repeats.is_empty());
+    }
+    #[test]
+    fn invalid_repeats_are_rejected() {
+        for repeats in [
+            "[{key='r',interval_ms=0}]",
+            "[{key='r',interval_ms=600001}]",
+            "[{key='r',interval_ms=20}]",
+            "[{key='r',interval_ms=100,press_ms=101}]",
+            "[{key='typo',interval_ms=4000}]",
+            "[{key='r',interval_ms=4000},{key='R',interval_ms=10000}]",
+            "[{key='r',interval_ms=4000,typo=1}]",
+        ] {
+            let text = format!("[[bindings]]\nmouse_button='3'\nrepeat_keys={repeats}");
+            assert!(Config::parse(&text).is_err(), "{text}");
+        }
+        assert!(Config::parse(
+            "[[bindings]]\nmouse_button='3'\nrepeat_keys=[{key='r',interval_ms=1,press_ms=0}]"
+        )
+        .is_ok());
     }
 }

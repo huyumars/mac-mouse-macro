@@ -124,7 +124,7 @@ mod macos {
         if unsafe { CGPreflightPostEventAccess() } {
             Ok(())
         } else {
-            Err("Accessibility permission is required to post keyboard events. Enable it for Mouse Macro (or your terminal), then restart.".into())
+            Err("Accessibility permission is required to post keyboard events. Enable it for mouseHelper (or your terminal), then restart.".into())
         }
     }
     pub fn listen<T: FnMut(Event) + 'static>(callback: T) -> Result<(), String> {
@@ -145,7 +145,7 @@ mod macos {
                 (&mut *context as *mut Context).cast(),
             );
             if tap.is_null() {
-                return Err("Cannot listen to mouse events. Enable Accessibility and Input Monitoring for Mouse Macro (or your terminal) in System Settings → Privacy & Security, then restart.".into());
+                return Err("Cannot listen to mouse events. Enable Accessibility and Input Monitoring for mouseHelper (or your terminal) in System Settings → Privacy & Security, then restart.".into());
             }
             context.tap = tap;
             let source = CFMachPortCreateRunLoopSource(std::ptr::null(), tap, 0);

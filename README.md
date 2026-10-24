@@ -1,6 +1,6 @@
-# Mouse Macro
+# mouseHelper
 
-<img src="macos/Assets/AppIcon.png" alt="Mouse Macro 应用图标" width="96">
+<img src="macos/Assets/AppIcon.png" alt="mouseHelper 应用图标" width="96">
 
 按住鼠标按钮，循环播放键盘宏；松开立即取消并释放宏按键。支持多个鼠标绑定、侧键、独立时间设置，以及 macOS 原生配置和录制窗口。
 
@@ -8,7 +8,7 @@
 
 原生 SwiftUI + AppKit 三栏工作区：左侧管理宏，中间选择鼠标按钮，右侧编辑按键序列。日常使用无需编辑配置文件。
 
-![Mouse Macro：宏列表、鼠标按钮绑定和按键编辑器](docs/images/macro-editor.jpg)
+![mouseHelper：宏列表、鼠标按钮绑定和按键编辑器](docs/images/macro-editor.jpg)
 
 ## macOS 快速开始
 
@@ -20,7 +20,7 @@
 git clone https://github.com/huyumars/mac-mouse-macro.git
 cd mac-mouse-macro
 ./scripts/build-macos.sh
-open "target/Mouse Macro.app"
+open "target/mouseHelper.app"
 ```
 
 脚本生成本地签名的 `.app`，可复制到 Applications 后使用。首次构建会下载 Cargo 依赖。建议先确定应用的存放位置，再进行授权；重新编译或移动应用后，系统可能要求重新授权。
@@ -34,7 +34,7 @@ open "target/Mouse Macro.app"
 | 辅助功能 | 发送模拟键盘按键 |
 | 输入监控 | 监听全局鼠标按钮 |
 
-点击 **「请求系统授权」** 后，根据 macOS 提示完成授权。若系统没有弹窗，点击对应的 **「打开系统设置」**，在列表中打开 Mouse Macro 的开关。
+点击 **「请求系统授权」** 后，根据 macOS 提示完成授权。若系统没有弹窗，点击对应的 **「打开系统设置」**，在列表中打开 mouseHelper 的开关。
 
 列表中没有应用时，可点击 **「在 Finder 中显示当前应用」**，再用系统设置中的 **＋** 添加该应用，或把它拖入列表。授权完成后返回应用，点击 **「重新检测」**；必要时完全退出并重新打开应用。
 
@@ -66,7 +66,17 @@ open "target/Mouse Macro.app"
 
 录制支持组合键与左右修饰键，保留按下 / 松开顺序和重叠关系。新录制会**追加到当前宏末尾**；切换窗口会自动结束录制，尚未松开的键会补上释放事件。只录制此窗口的键盘输入，不录制其他应用输入或鼠标移动，单次最多 10000 个事件。
 
-### 5. 调整时间并启用宏
+### 5. 设置独立循环（Repeat）
+
+在宏编辑区选择 **「独立循环」**，点击 **「添加循环键」**。每项可选择按键，循环周期和按住时长均直接以毫秒（ms）设置，支持 50 ms 这样的短周期。
+
+例如添加 `R`，设为 **每 4000 ms（4 秒）一次**；再添加 `T`，设为 **每 10000 ms（10 秒）一次**。按住该宏绑定的鼠标按钮时，两键立即各按一次，此后 R 在第 4、8、12…秒触发，T 在第 10、20…秒触发，各自独立计时。可以只配置循环键，也可同时保留按键序列。
+
+![mouseHelper 独立循环界面：R 每 4000 ms、T 每 10000 ms](docs/images/repeat-keys.png)
+
+循环周期是两次按下之间的时间，范围 1–600000 ms；按住时长不能超过周期。松开鼠标按钮或停止宏时，所有循环停止并释放按键；再次按住从头计时。保存后停止并重新启用宏，使修改生效。
+
+### 6. 调整时间并启用宏
 
 | 控件 | 作用 |
 | --- | --- |
@@ -85,9 +95,9 @@ open "target/Mouse Macro.app"
 
 ### 保存与兼容性
 
-设置保存在 `~/.config/mouse-macro/config.toml`。UI 自动读取旧版单绑定和多绑定配置，保存时统一为多绑定格式，保留全局、当前绑定及单键时间。无需手工迁移。
+设置保存在 `~/.config/mousehelper/config.toml`，与旧版的 `~/.config/mouse-macro/config.toml` 独立。新版不自动读取、迁移或覆盖旧目录；首次使用新目录中的配置。若需沿用旧设置，可自行复制旧文件到新路径，UI 兼容旧版单绑定和多绑定格式。
 
-保存时会检查外部文件修改；有冲突时保留当前编辑并提示重新加载。空宏、重复按钮绑定和未配对的录制事件不能覆盖已保存内容。录制的物理键码受键盘布局影响。
+保存时会检查外部文件修改；有冲突时保留当前编辑并提示重新加载。空宏（序列和循环均为空）、重复按钮绑定和未配对的录制事件不能覆盖已保存内容。录制的物理键码受键盘布局影响。
 
 ## 命令行
 
@@ -100,7 +110,7 @@ cargo run -- --print-config             # 输出配置；不存在时输出默�
 cargo run -- --check-config < config.toml
 ```
 
-默认路径为 `~/.config/mouse-macro/config.toml`。文件不存在时 CLI 使用内存中的默认配置（Left → a）；UI 保存时才创建文件。读取或解析失败会报错，不会覆盖原配置或悄悄启用默认宏。`Ctrl+C` / `SIGTERM` 在 macOS/Linux 会先释放宏按键再退出。`--controlled` 供 UI 使用：标准输入收到数据或 EOF 时退出。
+默认路径为 `~/.config/mousehelper/config.toml`。文件不存在时 CLI 使用内存中的默认配置（Left → a）；UI 保存时才创建文件。读取或解析失败会报错，不会覆盖原配置或悄悄启用默认宏。`Ctrl+C` / `SIGTERM` 在 macOS/Linux 会先释放宏按键再退出。`--controlled` 供 UI 使用：标准输入收到数据或 EOF 时退出。
 
 Linux / Windows 保留 `rdev` 后端；Linux 需要 X11 和相关开发库。此次改动在 macOS 编译测试，未在 Linux / Windows 实机验证。录制生成的 `keycode:N` 仅适用于 macOS。
 
@@ -165,5 +175,20 @@ cargo clippy --offline --all-targets -- -D warnings
 回归测试覆盖旧配置、时间覆盖、无效配置不覆盖文件、录制事件配对、快速释放 / 重按、并发绑定共享按键和 macOS 键码映射。
 
 已验证 macOS 界面、宏增删、中文命名、按钮绑定、保存重载、普通键与 Shift 组合键录制、固定录制时间（50/30 ms 及自定义 80/45 ms）、系统权限检测与宏启用。真实目标应用中的持续回放和松开停止，仍需结合实际鼠标验收；Linux / Windows 尚未实机验证。
+
+独立循环也可通过 CLI 配置；`repeat_keys` 可省略，旧配置保持兼容：
+
+```toml
+[[bindings]]
+name = "独立循环示例"
+mouse_button = "4"
+keys = []
+repeat_keys = [
+  { key = "r", interval_ms = 4000, press_ms = 30 },
+  { key = "t", interval_ms = 10000, press_ms = 30 },
+]
+```
+
+应用已更名为 `mouseHelper`，Bundle ID 为 `local.mousehelper.app`，配置目录也改为 `~/.config/mousehelper/`。请为当前 `mouseHelper.app` 授予辅助功能和输入监控权限；旧 `Mouse Macro` 条目的权限不会自动迁移。仅修改显示名称不能保证解决 macOS 授权问题，本地签名应用重新构建后也可能需要重新添加授权。
 
 界面交互参考：[Logitech Gaming Software 官方手册](https://www.logitech.com/assets/51813/3/lgs-guide.pdf)中的按钮分配、按键事件编辑与按住重复模式。项目仅实现现有的按住重复模式，未添加无效的切换 / 单次播放选项。

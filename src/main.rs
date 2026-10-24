@@ -48,7 +48,7 @@ fn run() -> Result<(), String> {
                 mode = "permissions";
             }
             "--help" | "-h" => {
-                println!("mouse-macro [--config PATH] [--identify | --print-config | --check-config]\n--check-config validates TOML from stdin.\n--controlled stops gracefully on stdin input or EOF.\nmacOS UI: run scripts/build-macos.sh, then open target/Mouse Macro.app");
+                println!("mouse-macro [--config PATH] [--identify | --print-config | --check-config]\n--check-config validates TOML from stdin.\n--controlled stops gracefully on stdin input or EOF.\nmacOS UI: run scripts/build-macos.sh, then open target/mouseHelper.app");
                 return Ok(());
             }
             _ => return Err(format!("Unknown argument: {arg}")),

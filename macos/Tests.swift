@@ -86,6 +86,34 @@ struct ModelTests {
             let doc = MacroDocument(bindings: [MacroBinding(name: "Key test", mouseButton: "Left", keys: [MacroStep(key: key.key)])])
             _ = try store.backend(["--ui-encode"], input: JSONEncoder().encode(doc))
         }
-        print("macOS model checks passed: legacy migration, timings, names, assignments, recording roundtrip, invalid-event protection, conflict protection, key catalog.")
+        // Independent repeats work without a sequence and survive the Rust/TOML bridge.
+        store.error = nil; store.load(); store.addMacro()
+        store.addRepeatKey(); store.addRepeatKey()
+        precondition(store.selected!.keys.isEmpty)
+        precondition(store.selected!.repeatKeys.map { $0.key } == ["r", "t"])
+        precondition(store.selected!.repeatKeys.map { $0.intervalMS } == [4000, 10000])
+        store.updateRepeatKey(store.selected!.repeatKeys[0].id) { $0.pressMS = 45 }
+        precondition(store.save())
+        store.load()
+        let repeats = store.document.bindings.last!
+        precondition(repeats.keys.isEmpty && repeats.repeatKeys.count == 2)
+        precondition(repeats.repeatKeys[0].pressMS == 45 && repeats.repeatKeys[1].intervalMS == 10000)
+        store.choose(repeats.id)
+        let repeatGood = try String(contentsOf: path, encoding: .utf8)
+        store.updateRepeatKey(repeats.repeatKeys[1].id) { $0.key = "r" }
+        precondition(!store.save())
+        let afterDuplicateRepeat = try String(contentsOf: path, encoding: .utf8)
+        precondition(afterDuplicateRepeat == repeatGood)
+        store.error = nil; store.load(); store.choose(store.document.bindings.last!.id)
+        store.updateRepeatKey(store.selected!.repeatKeys[0].id) { $0.intervalMS = 0 }
+        precondition(!store.save())
+        let afterInvalidRepeat = try String(contentsOf: path, encoding: .utf8)
+        precondition(afterInvalidRepeat == repeatGood)
+        store.error = nil; store.load(); store.choose(store.document.bindings.last!.id)
+        store.edit { $0.repeatKeys = [MacroRepeatKey(key: "R", intervalMS: 4000), MacroRepeatKey(key: "keycode:17", intervalMS: 10000)] }
+        store.addRepeatKey()
+        precondition(store.selected!.repeatKeys.last!.key == "a")
+        precondition(store.save())
+        print("macOS model checks passed: legacy migration, timings, names, assignments, recording roundtrip, independent repeats, invalid-event protection, conflict protection, key catalog.")
     }
 }

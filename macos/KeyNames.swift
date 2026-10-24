@@ -111,12 +111,17 @@ enum KeyNames {
     static func fromCode(_ code: UInt16) -> String {
         catalog.first { $0.code == code }?.key ?? "keycode:\(code)"
     }
+    static func canonical(_ key: String) -> String {
+        let normalized = key.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        if normalized.hasPrefix("keycode:"), let code = UInt16(normalized.dropFirst(8)) { return fromCode(code) }
+        let aliases = ["enter": "return", "cmd": "meta", "command": "meta", "super": "meta", "windows": "meta", "ctrl": "control", "option": "alt", "esc": "escape", "rctrl": "rightcontrol", "rshift": "rightshift", "rcmd": "rightmeta", "rmeta": "rightmeta", "rightcommand": "rightmeta", "rightsuper": "rightmeta", "caps": "capslock", "del": "delete", "pgup": "pageup", "pgdn": "pagedown", "-": "minus", "=": "equal", "[": "leftbracket", "]": "rightbracket", ";": "semicolon", "'": "quote", ",": "comma", ".": "period", "dot": "period", "/": "slash", "\\": "keycode:42", "backslash": "keycode:42", "`": "backquote", "kpenter": "kpreturn", "kp-": "kpminus", "kp+": "kpplus", "kp*": "kpmultiply", "kp/": "kpdivide", "kpdel": "kpdelete", "kp.": "kpdelete", "ins": "insert", "prtsc": "printscreen", "break": "pause", "numlk": "numlock"]
+        return aliases[normalized] ?? normalized
+    }
     static func title(_ key: String) -> String {
-        if key.hasPrefix("keycode:"), let code = UInt16(key.dropFirst(8)) {
+        let normalized = canonical(key)
+        if normalized.hasPrefix("keycode:"), let code = UInt16(normalized.dropFirst(8)) {
             return catalog.first { $0.code == code }?.title ?? "按键 \(code)"
         }
-        let aliases = ["enter": "return", "cmd": "meta", "command": "meta", "ctrl": "control", "option": "alt", "esc": "escape", "rctrl": "rightcontrol", "rshift": "rightshift", "rcmd": "rightmeta"]
-        let normalized = aliases[key.lowercased()] ?? key.lowercased()
         return catalog.first { $0.key == normalized }?.title ?? key.uppercased()
     }
 }
