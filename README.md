@@ -93,69 +93,39 @@ open "target/mouseHelper.app"
 
 运行期间修改并保存宏后，需要停止并重新启用才会生效。录制开始前会自动停止播放。
 
-### 保存与兼容性
+### 保存设置
 
-设置保存在 `~/.config/mousehelper/config.toml`，与旧版的 `~/.config/mouse-macro/config.toml` 独立。新版不自动读取、迁移或覆盖旧目录；首次使用新目录中的配置。若需沿用旧设置，可自行复制旧文件到新路径，UI 兼容旧版单绑定和多绑定格式。
+设置保存在 `~/.config/mousehelper/config.toml`，与旧版的 `~/.config/mouse-macro/config.toml` 独立。首次打开时显示空的宏列表，保存后才创建配置文件。现在仅支持 UI 写入的多绑定格式，已移除旧版顶层单绑定和字符串按键简写；旧格式文件会报错，请在 UI 中重新创建宏。
 
 保存时会检查外部文件修改；有冲突时保留当前编辑并提示重新加载。空宏（序列和循环均为空）、重复按钮绑定和未配对的录制事件不能覆盖已保存内容。录制的物理键码受键盘布局影响。
 
-## 命令行
+## 开发说明
 
-```sh
-cargo build --release
-cargo run -- --identify                  # 显示鼠标按钮 ID
-cargo run                              # 读取默认路径并运行
-cargo run -- --config /path/config.toml # 自定义配置路径
-cargo run -- --print-config             # 输出配置；不存在时输出默认示例
-cargo run -- --check-config < config.toml
-```
+Rust 程序仅作为应用的内部后端，用于配置格式校验、权限检测和按键播放。已移除独立终端运行、按钮识别命令、配置打印和旧版格式转换；按钮识别在 UI 中完成。播放始终由 UI 通过标准输入控制，UI 退出或关闭管道后停止并释放按键。
 
-默认路径为 `~/.config/mousehelper/config.toml`。文件不存在时 CLI 使用内存中的默认配置（Left → a）；UI 保存时才创建文件。读取或解析失败会报错，不会覆盖原配置或悄悄启用默认宏。`Ctrl+C` / `SIGTERM` 在 macOS/Linux 会先释放宏按键再退出。`--controlled` 供 UI 使用：标准输入收到数据或 EOF 时退出。
-
-Linux / Windows 保留 `rdev` 后端；Linux 需要 X11 和相关开发库。此次改动在 macOS 编译测试，未在 Linux / Windows 实机验证。录制生成的 `keycode:N` 仅适用于 macOS。
-
-## 配置
+配置只使用 `[[bindings]]`，每个按键都是对象；`bindings = []` 表示尚未添加宏。以下是当前格式示例，日常设置请使用 UI：
 
 ```toml
 interval_ms = 100
 press_duration_ms = 30
 
 [[bindings]]
+name = "按键序列与独立循环"
 mouse_button = "4"
-interval_ms = 80
-keys = ["a", { key = "b", press_ms = 50, delay_ms = 150 }]
-
-[[bindings]]
-mouse_button = "Right"
-keys = ["1", "2", "kp3"]
-```
-
-时间优先级：单个按键 > 当前绑定 > 全局默认值。`press_ms` 为按住时间；`delay_ms` 为释放后到下一按键的间隔。单位毫秒，范围 0–600000；全零配置仍会在每轮之间让出调度，避免空转。
-
-鼠标名称支持 `Left` / `Right` / `Middle`（不区分大小写），数字 `0` / `1` / `2` 对应这三个按钮，其余数字为侧键 ID。不要猜测侧键编号，使用 `--identify` 查看。重复绑定同一按钮、未知按键、空按键列表和无效录制会被拒绝。
-
-旧版顶层 `mouse_button` / `keys` 仍然兼容，也可以与不同按钮的 `[[bindings]]` 共存。仅写 `keys` 时默认绑定 Left。
-
-常用按键：字母、数字、`enter`、`space`、方向键、`tab`、`esc`、`backspace`、`delete`、`home`、`end`、`pageup`、`pagedown`、`f1`–`f12`、`ctrl`、`shift`、`alt`、`cmd`、`rctrl`、`rshift`、`rcmd`、`altgr`、`kp0`–`kp9`、`kpenter` 和常见符号。简单序列逐个按下并释放；组合键使用录制事件格式：
-
-```toml
-[[bindings]]
-mouse_button = "Middle"
-keys = [
-  { key = "cmd", action = "down", wait_ms = 0 },
-  { key = "a", action = "down", wait_ms = 10 },
-  { key = "a", action = "up", wait_ms = 40 },
-  { key = "cmd", action = "up", wait_ms = 0 },
+keys = [{ key = "a" }, { key = "b", press_ms = 50, delay_ms = 150 }]
+repeat_keys = [
+  { key = "r", interval_ms = 4000, press_ms = 30 },
+  { key = "t", interval_ms = 10000, press_ms = 30 },
 ]
 ```
 
-`wait_ms` 是本事件执行前的等待时间；录制序列结束后使用绑定的 `interval_ms` 作为循环间隔。每次按下必须有对应松开。
+单键时间覆盖当前宏时间，宏时间覆盖全局默认值。录制事件使用 `{ key = "a", action = "down", wait_ms = 0 }` 和对应的 `up`；每次按下必须有配对的松开。`wait_ms` 是本事件执行前的等待，`press_ms` 是按住时长，`delay_ms` 是单键释放后的等待。所有时间均为毫秒；独立循环周期必须大于零，按住时长不能超过周期。
 
-多个绑定共享同一按键时，调度器在最后一个绑定松开该键后才发送释放，避免相互打断。
+多个绑定或独立循环共享同一按键时，最后一个持有者释放后才发送松开事件。非 macOS 的底层事件实现保留作平台代码，当前应用构建与实机验证以 macOS 为准。
 
 ## 结构与验证
 
-- `src/config.rs`：兼容旧配置、严格校验和时间解析。
+- `src/config.rs`：当前配置格式、严格校验和时间解析。
 - `src/engine.rs`：单线程调度、取消播放、共享按键状态。
 - `src/keys.rs`：按键名称和别名。
 - `src/platform.rs`：macOS 事件监听、键码、组合键状态，以及其他平台后端。
@@ -172,22 +142,9 @@ cargo clippy --offline --all-targets -- -D warnings
 ./scripts/test-macos.sh
 ```
 
-回归测试覆盖旧配置、时间覆盖、无效配置不覆盖文件、录制事件配对、快速释放 / 重按、并发绑定共享按键和 macOS 键码映射。
+回归测试覆盖当前格式往返、旧格式拒绝、首次空配置、时间覆盖、无效配置不覆盖文件、录制事件配对、快速释放 / 重按、独立循环周期、并发绑定共享按键、macOS 键码映射，以及后端暂停时 UI 停止操作不阻塞。
 
 已验证 macOS 界面、宏增删、中文命名、按钮绑定、保存重载、普通键与 Shift 组合键录制、固定录制时间（50/30 ms 及自定义 80/45 ms）、系统权限检测与宏启用。真实目标应用中的持续回放和松开停止，仍需结合实际鼠标验收；Linux / Windows 尚未实机验证。
-
-独立循环也可通过 CLI 配置；`repeat_keys` 可省略，旧配置保持兼容：
-
-```toml
-[[bindings]]
-name = "独立循环示例"
-mouse_button = "4"
-keys = []
-repeat_keys = [
-  { key = "r", interval_ms = 4000, press_ms = 30 },
-  { key = "t", interval_ms = 10000, press_ms = 30 },
-]
-```
 
 应用已更名为 `mouseHelper`，Bundle ID 为 `local.mousehelper.app`，配置目录也改为 `~/.config/mousehelper/`。请为当前 `mouseHelper.app` 授予辅助功能和输入监控权限；旧 `Mouse Macro` 条目的权限不会自动迁移。仅修改显示名称不能保证解决 macOS 授权问题，本地签名应用重新构建后也可能需要重新添加授权。
 

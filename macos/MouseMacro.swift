@@ -36,7 +36,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
             default: break
             }
         }
-        store.stopPlayback(); return .terminateNow
+        if store.running {
+            store.stopPlayback { sender.reply(toApplicationShouldTerminate: true) }
+            return .terminateLater
+        }
+        return .terminateNow
     }
 }
 

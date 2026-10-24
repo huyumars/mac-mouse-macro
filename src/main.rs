@@ -10,7 +10,7 @@ use std::{
     path::PathBuf,
     sync::{
         atomic::{AtomicBool, Ordering},
-        mpsc,
+        mpsc, Arc,
     },
     thread,
     time::{Duration, Instant},
@@ -21,98 +21,71 @@ extern "C" fn stop_signal(_: libc::c_int) {
     STOP.store(true, Ordering::Relaxed);
 }
 
+/// Private protocol used by the app; there is no standalone terminal mode.
+#[derive(Debug, PartialEq)]
+enum Command {
+    Decode,
+    Encode,
+    Permissions(Option<&'static str>),
+    Play(PathBuf),
+}
+impl Command {
+    fn parse(args: &[String]) -> Result<Self, String> {
+        match args {
+            [mode] if mode == "--ui-decode" => Ok(Self::Decode),
+            [mode] if mode == "--ui-encode" => Ok(Self::Encode),
+            [mode] if mode == "--permissions" => Ok(Self::Permissions(None)),
+            [mode, kind] if mode == "--request-permission" && kind == "keyboard" => {
+                Ok(Self::Permissions(Some("keyboard")))
+            }
+            [mode, kind] if mode == "--request-permission" && kind == "input" => {
+                Ok(Self::Permissions(Some("input")))
+            }
+            [mode, path] if mode == "--play" && !path.is_empty() && !path.starts_with("--") => {
+                Ok(Self::Play(PathBuf::from(path)))
+            }
+            _ => Err("This is an internal mouseHelper backend. Open mouseHelper.app.".into()),
+        }
+    }
+}
+
+fn read_input() -> Result<String, String> {
+    let mut text = String::new();
+    io::stdin()
+        .take(4 * 1024 * 1024 + 1)
+        .read_to_string(&mut text)
+        .map_err(|e| e.to_string())?;
+    if text.len() > 4 * 1024 * 1024 {
+        return Err("Configuration exceeds 4 MB".into());
+    }
+    Ok(text)
+}
+
 fn run() -> Result<(), String> {
-    let mut path = config::config_path();
-    let mut mode = "run";
-    let mut controlled = false;
-    let mut permission_request = None;
-    let mut args = std::env::args().skip(1);
-    while let Some(arg) = args.next() {
-        match arg.as_str() {
-            "--config" => path = PathBuf::from(args.next().ok_or("--config requires a path")?),
-            "--identify" | "-i" => mode = "identify",
-            "--check-config" => mode = "check",
-            "--ui-decode" => mode = "ui-decode",
-            "--ui-encode" => mode = "ui-encode",
-            "--print-config" => mode = "print",
-            "--controlled" => controlled = true,
-            "--permissions" => mode = "permissions",
-            "--request-permission" => {
-                let kind = args
-                    .next()
-                    .ok_or("--request-permission requires keyboard or input")?;
-                if kind != "keyboard" && kind != "input" {
-                    return Err("Expected keyboard or input".into());
-                }
-                permission_request = Some(kind);
-                mode = "permissions";
-            }
-            "--help" | "-h" => {
-                println!("mouse-macro [--config PATH] [--identify | --print-config | --check-config]\n--check-config validates TOML from stdin.\n--controlled stops gracefully on stdin input or EOF.\nmacOS UI: run scripts/build-macos.sh, then open target/mouseHelper.app");
-                return Ok(());
-            }
-            _ => return Err(format!("Unknown argument: {arg}")),
-        }
-    }
-    if mode == "permissions" {
-        println!(
+    let command = Command::parse(&std::env::args().skip(1).collect::<Vec<_>>())?;
+    match command {
+        Command::Decode => println!(
             "{}",
-            serde_json::to_string(&platform::permissions(permission_request.as_deref()))
-                .map_err(|e| e.to_string())?
-        );
-        return Ok(());
-    }
-    if matches!(mode, "check" | "ui-decode" | "ui-encode") {
-        let mut text = String::new();
-        io::stdin()
-            .take(4 * 1024 * 1024 + 1)
-            .read_to_string(&mut text)
-            .map_err(|e| e.to_string())?;
-        if text.len() > 4 * 1024 * 1024 {
-            return Err("Configuration exceeds 4 MB".into());
+            serde_json::to_string(&Config::parse(&read_input()?)?).map_err(|e| e.to_string())?
+        ),
+        Command::Encode => {
+            let config: Config = serde_json::from_str(&read_input()?).map_err(|e| e.to_string())?;
+            config.resolve()?;
+            println!(
+                "{}",
+                toml::to_string_pretty(&config).map_err(|e| e.to_string())?
+            );
         }
-        match mode {
-            "ui-decode" => {
-                let mut config = Config::parse(&text)?;
-                config.bindings = config.normalized_bindings();
-                config.mouse_button = None;
-                config.keys = None;
-                println!(
-                    "{}",
-                    serde_json::to_string(&config).map_err(|e| e.to_string())?
-                );
-            }
-            "ui-encode" => {
-                let config: Config = serde_json::from_str(&text).map_err(|e| e.to_string())?;
-                config.resolve()?;
-                println!(
-                    "{}",
-                    toml::to_string_pretty(&config).map_err(|e| e.to_string())?
-                );
-            }
-            _ => {
-                Config::parse(&text)?;
-                println!("Configuration is valid");
-            }
-        }
-        return Ok(());
-    }
-    if mode == "identify" {
-        println!("Click mouse buttons to identify them. Ctrl+C exits.");
-        return platform::listen(|event| {
-            if let EventType::ButtonPress(button) = event.event_type {
-                println!("{button:?}");
-            }
-        });
-    }
-    let config = Config::load(&path)?;
-    if mode == "print" {
-        println!(
+        Command::Permissions(request) => println!(
             "{}",
-            toml::to_string_pretty(&config).map_err(|e| e.to_string())?
-        );
-        return Ok(());
+            serde_json::to_string(&platform::permissions(request)).map_err(|e| e.to_string())?
+        ),
+        Command::Play(path) => play(Config::load(&path)?)?,
     }
+    Ok(())
+}
+
+fn play(config: Config) -> Result<(), String> {
     let bindings = config.resolve()?;
     if bindings.is_empty() {
         return Err("No bindings configured".into());
@@ -126,14 +99,15 @@ fn run() -> Result<(), String> {
             stop_signal as *const () as libc::sighandler_t,
         );
     }
-    if controlled {
-        thread::spawn(|| {
-            let _ = io::stdin().read(&mut [0]);
-            STOP.store(true, Ordering::Relaxed);
-        });
-    }
+    // The UI owns the write end. Closing it, quitting, or crashing stops playback.
+    thread::spawn(|| {
+        let _ = io::stdin().read(&mut [0]);
+        STOP.store(true, Ordering::Relaxed);
+    });
     let (tx, rx) = mpsc::channel();
-    thread::spawn(move || {
+    let listener_finished = Arc::new(AtomicBool::new(false));
+    let finished = Arc::clone(&listener_finished);
+    let worker = thread::spawn(move || {
         let mut engine = engine::Engine::new(bindings, Instant::now());
         let mut output = platform::simulate_key;
         let result = (|| -> Result<(), String> {
@@ -150,16 +124,17 @@ fn run() -> Result<(), String> {
             Ok(())
         })();
         let result = result.and(engine.stop(&mut output));
+        if finished.load(Ordering::Relaxed) || (result.is_ok() && !STOP.load(Ordering::Relaxed)) {
+            // The listener returned: let the main thread join after keys are released.
+            return result;
+        }
         if let Err(e) = &result {
             eprintln!("Playback error: {e}");
         }
-        if result.is_ok() && !STOP.load(Ordering::Relaxed) {
-            return;
-        }
-        // The platform listener owns an OS run loop; exit only after all keys are released.
+        // The event listener owns the OS run loop. Exit only after releasing keys.
         std::process::exit(if result.is_ok() { 0 } else { 1 });
     });
-    platform::listen(move |event| {
+    let listener = platform::listen(move |event| {
         let message = match event.event_type {
             EventType::ButtonPress(b) => Some((b, true)),
             EventType::ButtonRelease(b) => Some((b, false)),
@@ -168,11 +143,58 @@ fn run() -> Result<(), String> {
         if let Some(message) = message {
             let _ = tx.send(message);
         }
-    })
+    });
+    listener_finished.store(true, Ordering::Relaxed);
+    STOP.store(true, Ordering::Relaxed);
+    let playback = worker
+        .join()
+        .map_err(|_| "Playback worker panicked".to_string())?;
+    listener.and(playback)
 }
 fn main() {
     if let Err(e) = run() {
         eprintln!("{e}");
         std::process::exit(1);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    fn command(args: &[&str]) -> Result<Command, String> {
+        Command::parse(&args.iter().map(|s| s.to_string()).collect::<Vec<_>>())
+    }
+    #[test]
+    fn app_protocol_requires_one_explicit_command() {
+        assert_eq!(command(&["--ui-decode"]), Ok(Command::Decode));
+        assert_eq!(command(&["--ui-encode"]), Ok(Command::Encode));
+        assert_eq!(command(&["--permissions"]), Ok(Command::Permissions(None)));
+        assert_eq!(
+            command(&["--request-permission", "input"]),
+            Ok(Command::Permissions(Some("input")))
+        );
+        assert_eq!(
+            command(&["--request-permission", "keyboard"]),
+            Ok(Command::Permissions(Some("keyboard")))
+        );
+        assert_eq!(
+            command(&["--play", "/tmp/config.toml"]),
+            Ok(Command::Play(PathBuf::from("/tmp/config.toml")))
+        );
+        for args in [
+            vec![],
+            vec!["--play"],
+            vec!["--play", ""],
+            vec!["--play", "--permissions"],
+            vec!["--ui-decode", "--ui-encode"],
+            vec!["--request-permission", "other"],
+            vec!["--permissions", "extra"],
+            vec!["--identify"],
+            vec!["--print-config"],
+            vec!["--check-config"],
+            vec!["--config", "/tmp/config.toml", "--controlled"],
+        ] {
+            assert!(command(&args).is_err(), "{args:?}");
+        }
     }
 }

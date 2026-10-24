@@ -1,4 +1,5 @@
 import AppKit
+import Darwin
 
 @main
 struct ModelTests {
@@ -22,23 +23,42 @@ struct ModelTests {
         precondition(RecordingModifiers.reconcile(.shift, held: [60]).isEmpty)
         let released = RecordingModifiers.reconcile([], held: [56, 60])
         precondition(released.count == 2 && released.allSatisfy { !$0.1 })
-        let dir = FileManager.default.temporaryDirectory.appendingPathComponent("mouse-macro-tests-\(UUID().uuidString)")
+        let dir = FileManager.default.temporaryDirectory.appendingPathComponent("mousehelper-tests-\(UUID().uuidString)")
         try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
         defer { try? FileManager.default.removeItem(at: dir) }
         let path = dir.appendingPathComponent("config.toml")
         let engine = URL(fileURLWithPath: CommandLine.arguments[1])
-        let legacy = """
+        let freshPath = dir.appendingPathComponent("fresh/config.toml")
+        let fresh = MacroStore(configURL: freshPath, engineURL: engine)
+        fresh.load()
+        precondition(fresh.loaded && fresh.error == nil && fresh.document.bindings.isEmpty)
+        precondition(!FileManager.default.fileExists(atPath: freshPath.path))
+        precondition(fresh.save())
+        fresh.load()
+        precondition(fresh.document.bindings.isEmpty)
+        // Unsupported formats must fail without changing the file.
+        for unsupported in ["mouse_button='Left'\nkeys=['a']", "[[bindings]]\nmouse_button='Left'\nkeys=['a']"] {
+            let unsupportedPath = dir.appendingPathComponent("unsupported.toml")
+            try unsupported.write(to: unsupportedPath, atomically: true, encoding: .utf8)
+            let rejected = MacroStore(configURL: unsupportedPath, engineURL: engine)
+            rejected.load()
+            precondition(!rejected.loaded && rejected.error != nil && !rejected.save())
+            let preservedUnsupported = try String(contentsOf: unsupportedPath, encoding: .utf8)
+            precondition(preservedUnsupported == unsupported)
+        }
+        let current = """
         interval_ms = 79
         press_duration_ms = 31
+        [[bindings]]
         mouse_button = "Left"
-        keys = ["a", { key = "b", press_ms = 42, delay_ms = 91 }]
+        keys = [{ key = "a" }, { key = "b", press_ms = 42, delay_ms = 91 }]
         [[bindings]]
         mouse_button = "Right"
         interval_ms = 27
         press_duration_ms = 14
-        keys = ["c"]
+        keys = [{ key = "c" }]
         """
-        try legacy.write(to: path, atomically: true, encoding: .utf8)
+        try current.write(to: path, atomically: true, encoding: .utf8)
         let store = MacroStore(configURL: path, engineURL: engine)
         store.load()
         precondition(store.loaded && store.error == nil)
@@ -114,6 +134,43 @@ struct ModelTests {
         store.addRepeatKey()
         precondition(store.selected!.repeatKeys.last!.key == "a")
         precondition(store.save())
-        print("macOS model checks passed: legacy migration, timings, names, assignments, recording roundtrip, independent repeats, invalid-event protection, conflict protection, key catalog.")
+        // A suspended playback process must not block stopping or the UI thread.
+        let stub = dir.appendingPathComponent("playback-stub.sh")
+        let pidFile = dir.appendingPathComponent("playback.pid")
+        let quote: (String) -> String = { "'" + $0.replacingOccurrences(of: "'", with: "'\\''") + "'" }
+        let script = """
+        #!/bin/sh
+        if [ "$1" = "--play" ]; then
+            echo $$ > \(quote(pidFile.path))
+            exec /bin/sleep 60
+        fi
+        exec \(quote(engine.path)) "$@"
+        """
+        try script.write(to: stub, atomically: true, encoding: .utf8)
+        try FileManager.default.setAttributes([.posixPermissions: 0o700], ofItemAtPath: stub.path)
+        let lifecyclePath = dir.appendingPathComponent("lifecycle.toml")
+        try current.write(to: lifecyclePath, atomically: true, encoding: .utf8)
+        let lifecycle = MacroStore(configURL: lifecyclePath, engineURL: stub)
+        lifecycle.load(); lifecycle.togglePlayback()
+        let launchDeadline = Date().addingTimeInterval(3)
+        while !FileManager.default.fileExists(atPath: pidFile.path) && Date() < launchDeadline {
+            RunLoop.main.run(until: Date().addingTimeInterval(0.02))
+        }
+        let pid = Int32(try String(contentsOf: pidFile, encoding: .utf8).trimmingCharacters(in: .whitespacesAndNewlines))!
+        precondition(lifecycle.running && Darwin.kill(pid, SIGSTOP) == 0)
+        var stopped = false
+        let stopStart = Date()
+        lifecycle.startRecording()
+        // Switching windows cancels a recording that is waiting for playback to stop.
+        lifecycle.finishCapture()
+        lifecycle.stopPlayback { stopped = true }
+        precondition(Date().timeIntervalSince(stopStart) < 0.5 && lifecycle.stopping)
+        let stopDeadline = Date().addingTimeInterval(5)
+        while !stopped && Date() < stopDeadline {
+            RunLoop.main.run(until: Date().addingTimeInterval(0.02))
+        }
+        if !stopped { _ = Darwin.kill(pid, SIGCONT); _ = Darwin.kill(pid, SIGTERM) }
+        precondition(stopped && !lifecycle.running && !lifecycle.stopping && !lifecycle.recording)
+        print("macOS model checks passed: current configuration, empty setup, legacy rejection, timings, names, assignments, recording roundtrip, independent repeats, invalid-event protection, conflict protection, key catalog, nonblocking stop.")
     }
 }

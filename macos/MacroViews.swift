@@ -83,9 +83,9 @@ struct MacroWorkspace: View {
             Text("/  按钮分配").font(.system(size: 12)).foregroundColor(subdued).padding(.leading, 15)
             Spacer()
             Circle().fill(store.running ? accent : subdued).frame(width: 6, height: 6)
-            Text(store.running ? "已启用" : "未启用").font(.system(size: 11)).foregroundColor(subdued)
-            Button(store.running ? "停止宏" : "启用宏") { store.togglePlayback() }
-                .buttonStyle(ActionStyle(primary: true)).disabled(!store.loaded || store.isCapturing)
+            Text(store.stopping ? "正在停止" : store.running ? "已启用" : "未启用").font(.system(size: 11)).foregroundColor(subdued)
+            Button(store.stopping ? "停止中…" : store.running ? "停止宏" : "启用宏") { store.togglePlayback() }
+                .buttonStyle(ActionStyle(primary: true)).disabled(!store.loaded || store.controlsLocked)
         }.padding(.horizontal, 25).frame(height: 72)
     }
     private var sidebar: some View {
@@ -96,7 +96,7 @@ struct MacroWorkspace: View {
                 Text("\(store.document.bindings.count)").font(.system(size: 11, design: .monospaced)).foregroundColor(subdued)
             }.padding(.horizontal, 20).padding(.top, 24)
             Button { store.addMacro() } label: { Label("新建宏", systemImage: "plus").frame(maxWidth: .infinity) }
-                .buttonStyle(ActionStyle()).padding(.horizontal, 14).disabled(!store.loaded || store.isCapturing)
+                .buttonStyle(ActionStyle()).padding(.horizontal, 14).disabled(!store.loaded || store.controlsLocked)
             ScrollView {
                 LazyVStack(spacing: 6) {
                     ForEach(store.document.bindings) { macro in
@@ -112,7 +112,7 @@ struct MacroWorkspace: View {
                                 .background(macro.id == store.selectedID ? accent.opacity(0.10) : Color.clear)
                                 .cornerRadius(7)
                                 .overlay(RoundedRectangle(cornerRadius: 7).stroke(macro.id == store.selectedID ? accent.opacity(0.3) : Color.clear))
-                        }.buttonStyle(.plain).disabled(store.isCapturing)
+                        }.buttonStyle(.plain).disabled(store.controlsLocked)
                     }
                 }.padding(.horizontal, 10)
             }
@@ -128,7 +128,7 @@ struct MacroWorkspace: View {
                     }
                 Button { store.openPermissions() } label: { Label("系统权限", systemImage: "lock.shield") }
                 Button { if store.dirty { confirmReload = true } else { store.load() } } label: { Label("重新加载", systemImage: "arrow.clockwise") }
-            }.font(.system(size: 11)).foregroundColor(subdued).buttonStyle(.plain).padding(20).disabled(store.isCapturing)
+            }.font(.system(size: 11)).foregroundColor(subdued).buttonStyle(.plain).padding(20).disabled(store.controlsLocked)
         }.background(Color.white.opacity(0.015))
     }
     private func device(_ macro: MacroBinding) -> some View {
@@ -142,7 +142,7 @@ struct MacroWorkspace: View {
             Text("点击鼠标示意图上的按钮进行绑定").font(.system(size: 10)).foregroundColor(subdued).padding(.top, 9)
             Spacer(minLength: 12)
             MouseDiagram(selected: macro.mouseButton, occupied: Set(store.document.bindings.filter { $0.id != macro.id }.map { $0.mouseButton }), assign: store.assign)
-                .frame(width: 250, height: 310).disabled(store.isCapturing)
+                .frame(width: 250, height: 310).disabled(store.controlsLocked)
             Spacer(minLength: 12)
             VStack(alignment: .leading, spacing: 13) {
                 HStack {
@@ -150,7 +150,7 @@ struct MacroWorkspace: View {
                     Text("\(ButtonNames.title(macro.mouseButton)) → \(macro.title)").font(.system(size: 11)).lineLimit(2)
                 }
                 Button { store.detectButton() } label: { Label("识别实际鼠标按钮", systemImage: "cursorarrow.click").frame(maxWidth: .infinity) }
-                    .buttonStyle(ActionStyle()).disabled(store.isCapturing)
+                    .buttonStyle(ActionStyle()).disabled(store.controlsLocked)
                 Text(store.detecting ? "在窗口空白处按下目标按钮\n按 Esc 取消" : "侧键位置仅为示意，使用“识别”匹配你的鼠标。")
                     .font(.system(size: 10)).foregroundColor(store.detecting ? accent : subdued).lineSpacing(4)
             }.padding(15).background(panel).cornerRadius(9)
@@ -161,10 +161,10 @@ struct MacroWorkspace: View {
             HStack {
                 Text("02  /  编辑宏").font(.system(size: 10, weight: .semibold)).tracking(1.5).foregroundColor(subdued)
                 Spacer()
-                Button { confirmDelete = true } label: { Image(systemName: "trash").foregroundColor(subdued) }.buttonStyle(.plain).help("删除宏").disabled(store.isCapturing)
+                Button { confirmDelete = true } label: { Image(systemName: "trash").foregroundColor(subdued) }.buttonStyle(.plain).help("删除宏").disabled(store.controlsLocked)
             }
             TextField("宏名称", text: Binding(get: { macro.name ?? macro.title }, set: { name in store.edit { $0.name = name } }))
-                .textFieldStyle(.plain).font(.system(size: 25, weight: .semibold)).padding(.top, 14).disabled(store.isCapturing)
+                .textFieldStyle(.plain).font(.system(size: 25, weight: .semibold)).padding(.top, 14).disabled(store.controlsLocked)
             HStack(spacing: 10) {
                 Image(systemName: "repeat").foregroundColor(accent)
                 VStack(alignment: .leading, spacing: 4) {
@@ -177,7 +177,7 @@ struct MacroWorkspace: View {
             Picker("编辑内容", selection: $editingRepeats) {
                 Text("按键序列 (\(macro.keys.count))").tag(false)
                 Text("独立循环 (\(macro.repeatKeys.count))").tag(true)
-            }.pickerStyle(.segmented).padding(.top, 18).disabled(store.isCapturing)
+            }.pickerStyle(.segmented).padding(.top, 18).disabled(store.controlsLocked)
             if editingRepeats {
                 repeatEditor(macro)
             } else {
@@ -203,7 +203,7 @@ struct MacroWorkspace: View {
                             }.frame(maxWidth: .infinity).padding(.vertical, 45)
                         }
                         ForEach(Array(macro.keys.enumerated()), id: \.element.id) { index, step in
-                            StepRow(store: store, macro: macro, step: step, index: index).id(step.id).disabled(store.isCapturing)
+                            StepRow(store: store, macro: macro, step: step, index: index).id(step.id).disabled(store.controlsLocked)
                         }
                         Color.clear.frame(height: 1).id("end")
                     }
@@ -219,12 +219,12 @@ struct MacroWorkspace: View {
                 }.disabled(store.useActualRecordingTime)
                 Toggle("使用实际录制时间", isOn: $store.useActualRecordingTime)
                     .font(.system(size: 10)).toggleStyle(.checkbox)
-            }.padding(.top, 12).disabled(store.isCapturing)
+            }.padding(.top, 12).disabled(store.controlsLocked)
             HStack(spacing: 8) {
                 Button { if store.recording { store.finishCapture() } else { store.startRecording() } } label: {
                     Label(store.recording ? "结束录制" : "录制按键", systemImage: store.recording ? "stop.fill" : "record.circle")
-                }.buttonStyle(ActionStyle(primary: store.recording)).disabled(store.detecting)
-                Button { store.addStep() } label: { Label("添加按键", systemImage: "plus") }.buttonStyle(ActionStyle()).disabled(store.isCapturing)
+                }.buttonStyle(ActionStyle(primary: store.recording)).disabled(store.detecting || store.stopping)
+                Button { store.addStep() } label: { Label("添加按键", systemImage: "plus") }.buttonStyle(ActionStyle()).disabled(store.controlsLocked)
                 Spacer(minLength: 0)
             }.padding(.top, 12)
             Text(store.recording ? "● 正在录制此窗口的按键 · 新事件将追加到末尾" : "录制仅在此窗口进行；组合键会保留按下与松开。")
@@ -233,7 +233,7 @@ struct MacroWorkspace: View {
                 Text("默认间隔").font(.system(size: 11)).foregroundColor(subdued)
                 Spacer()
                 Milliseconds(value: Binding(get: { macro.intervalMS ?? store.document.intervalMS }, set: { value in store.edit { $0.intervalMS = value } }))
-            }.padding(.top, 18).disabled(store.isCapturing).help("用于未单独设置的按键间隔，以及录制序列的循环间隔")
+            }.padding(.top, 18).disabled(store.controlsLocked).help("用于未单独设置的按键间隔，以及录制序列的循环间隔")
         }
     }
     private func repeatEditor(_ macro: MacroBinding) -> some View {
@@ -250,12 +250,12 @@ struct MacroWorkspace: View {
                         }.frame(maxWidth: .infinity).padding(.vertical, 40)
                     }
                     ForEach(macro.repeatKeys) { item in
-                        RepeatKeyRow(store: store, macro: macro, item: item).disabled(store.isCapturing)
+                        RepeatKeyRow(store: store, macro: macro, item: item).disabled(store.controlsLocked)
                     }
                 }
             }.frame(maxHeight: .infinity)
             Button { store.addRepeatKey() } label: { Label("添加循环键", systemImage: "plus") }
-                .buttonStyle(ActionStyle()).disabled(store.isCapturing)
+                .buttonStyle(ActionStyle()).disabled(store.controlsLocked)
             Text("按住鼠标按钮后立即按一次，之后按各自周期重复。周期从本次按下计到下次按下；松开后全部停止，再按会重新计时。")
                 .font(.system(size: 10)).foregroundColor(subdued).lineSpacing(4)
         }.padding(.top, 14)
@@ -266,7 +266,7 @@ struct MacroWorkspace: View {
             Text(store.message).font(.system(size: 10)).foregroundColor(subdued).lineLimit(2)
             Spacer(minLength: 10)
             if store.dirty { Text("未保存").font(.system(size: 10)).foregroundColor(accent) }
-            Button("保存更改") { store.save() }.buttonStyle(ActionStyle(primary: true)).disabled(!store.loaded || store.isCapturing)
+            Button("保存更改") { store.save() }.buttonStyle(ActionStyle(primary: true)).disabled(!store.loaded || store.controlsLocked)
         }.padding(.horizontal, 24).frame(height: 67).background(panel)
     }
 }

@@ -1,5 +1,6 @@
 import AppKit
 import ApplicationServices
+import Darwin
 import SwiftUI
 
 struct MacroStep: Identifiable, Codable {
@@ -14,7 +15,6 @@ struct MacroStep: Identifiable, Codable {
         self.key = key; self.action = action; self.pressMS = pressMS; self.delayMS = delayMS; self.waitMS = waitMS
     }
     init(from decoder: Decoder) throws {
-        if let key = try? decoder.singleValueContainer().decode(String.self) { self.key = key; return }
         let c = try decoder.container(keyedBy: CodingKeys.self)
         key = try c.decode(String.self, forKey: .key)
         action = try c.decodeIfPresent(String.self, forKey: .action)
@@ -58,7 +58,7 @@ struct MacroBinding: Identifiable, Codable {
     var pressDurationMS: Int? = nil
     enum CodingKeys: String, CodingKey { case name, keys; case repeatKeys = "repeat_keys", mouseButton = "mouse_button", intervalMS = "interval_ms", pressDurationMS = "press_duration_ms" }
     var title: String { name?.isEmpty == false ? name! : "\(ButtonNames.title(mouseButton))宏" }
-    // UUIDs are view identity only; storage remains compatible with the CLI.
+    // UUIDs are view identity only and never enter the stored configuration.
     init(name: String?, mouseButton: String, keys: [MacroStep], intervalMS: Int? = nil, pressDurationMS: Int? = nil, repeatKeys: [MacroRepeatKey] = []) {
         self.name = name; self.mouseButton = mouseButton; self.keys = keys; self.intervalMS = intervalMS; self.pressDurationMS = pressDurationMS
         self.repeatKeys = repeatKeys
@@ -152,6 +152,7 @@ final class MacroStore: ObservableObject {
     @Published var dirty = false
     @Published var loaded = false
     @Published var running = false
+    @Published var stopping = false
     @Published var recording = false
     @Published var useActualRecordingTime = false
     @Published var recordingIntervalMS = UserDefaults.standard.object(forKey: "recordingIntervalMS") as? Int ?? 50 {
@@ -167,11 +168,13 @@ final class MacroStore: ObservableObject {
     private var loadedText: String?
     private var process: Process?
     private var control: Pipe?
+    private var stopCompletions: [() -> Void] = []
     private var monitor: Any?
     private var held = Set<UInt16>()
     private var lastTime: TimeInterval = 0
     private var recordingCount = 0
     private var recordingBinding: UUID?
+    private var captureRequest = UUID()
     let configURL: URL
     let engineURL: URL
     init(configURL: URL = FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent(".config/mousehelper/config.toml"), engineURL: URL = Bundle.main.bundleURL.appendingPathComponent("Contents/MacOS/mouseHelper-engine")) {
@@ -179,6 +182,7 @@ final class MacroStore: ObservableObject {
     }
     var selected: MacroBinding? { document.bindings.first { $0.id == selectedID } }
     var isCapturing: Bool { recording || detecting }
+    var controlsLocked: Bool { isCapturing || stopping }
     var totalDuration: Int {
         guard let macro = selected else { return 0 }
         return macro.keys.reduce(0) { $0 + ($1.action == nil ? ($1.pressMS ?? macro.pressDurationMS ?? document.pressDurationMS) + ($1.delayMS ?? macro.intervalMS ?? document.intervalMS) : ($1.waitMS ?? 0)) }
@@ -264,8 +268,12 @@ final class MacroStore: ObservableObject {
         finishCapture()
         do {
             let disk = FileManager.default.fileExists(atPath: configURL.path) ? try String(contentsOf: configURL, encoding: .utf8) : nil
-            let input = try disk.map { Data($0.utf8) } ?? backend(["--print-config", "--config", configURL.path])
-            let decoded = try JSONDecoder().decode(MacroDocument.self, from: backend(["--ui-decode"], input: input))
+            let decoded: MacroDocument
+            if let disk = disk {
+                decoded = try JSONDecoder().decode(MacroDocument.self, from: backend(["--ui-decode"], input: Data(disk.utf8)))
+            } else {
+                decoded = MacroDocument()
+            }
             document = decoded; selectedID = document.bindings.first?.id; loadedText = disk
             loaded = true; dirty = false; NSApp.mainWindow?.isDocumentEdited = false
             message = "选择一个宏，设置触发按钮和按键序列。"
@@ -328,17 +336,19 @@ final class MacroStore: ObservableObject {
         NSWorkspace.shared.activateFileViewerSelecting([Bundle.main.bundleURL])
     }
     func togglePlayback() {
+        guard !stopping else { return }
         if running { stopPlayback(); return }
         guard save() else { return }
         guard !document.bindings.isEmpty else { error = "先创建一个宏，再启用鼠标绑定。"; return }
-        let p = Process(); p.executableURL = engineURL; p.arguments = ["--config", configURL.path, "--controlled"]
+        let p = Process(); p.executableURL = engineURL; p.arguments = ["--play", configURL.path]
         let pipe = Pipe(), output = Pipe(); control = pipe; p.standardInput = pipe; p.standardOutput = output; p.standardError = output
         p.terminationHandler = { [weak self] ended in
             let data = output.fileHandleForReading.readDataToEndOfFile()
             DispatchQueue.main.async {
                 guard let self = self, self.process === ended else { return }
-                self.process = nil; self.control = nil; self.running = false
-                if ended.terminationStatus != 0 {
+                let wasStopping = self.stopping
+                self.process = nil; self.control = nil; self.running = false; self.stopping = false
+                if ended.terminationStatus != 0 && !wasStopping {
                     let diagnostic = String(decoding: data, as: UTF8.self)
                     if diagnostic.contains("required to post keyboard events") {
                         self.showPermissions = true
@@ -354,18 +364,38 @@ final class MacroStore: ObservableObject {
                     }
                 }
                 self.message = "宏已停止。"
+                let completions = self.stopCompletions; self.stopCompletions = []
+                completions.forEach { $0() }
             }
         }
         do { try p.run(); process = p; running = true; message = "正在启用鼠标绑定；按住对应按钮循环播放。" } catch { control = nil; self.error = error.localizedDescription }
     }
-    func stopPlayback() {
-        guard let p = process else { return }
-        try? control?.fileHandleForWriting.close(); p.waitUntilExit()
-        process = nil; control = nil; running = false; message = "已停止，宏按键已释放。"
+    func stopPlayback(completion: (() -> Void)? = nil) {
+        guard let p = process else { completion?(); return }
+        if let completion = completion { stopCompletions.append(completion) }
+        guard !stopping else { return }
+        stopping = true; message = "正在停止，等待宏按键释放…"
+        try? control?.fileHandleForWriting.close()
+        // Never wait on the UI thread. A suspended helper must also be able to
+        // handle the graceful stop signal and release its held keys.
+        DispatchQueue.main.asyncAfter(deadline: .now() + 2) { [weak self] in
+            guard let self = self, self.process === p, self.stopping, p.isRunning else { return }
+            p.terminate()
+            _ = Darwin.kill(p.processIdentifier, SIGCONT)
+        }
     }
     func startRecording() {
+        guard selected != nil, !stopping else { return }
+        finishCapture()
+        let request = captureRequest
+        stopPlayback { [weak self] in
+            guard let self = self, self.captureRequest == request else { return }
+            self.beginRecording()
+        }
+    }
+    private func beginRecording() {
         guard selected != nil else { return }
-        finishCapture(); stopPlayback(); held = []; lastTime = 0; recordingCount = 0; recordingBinding = selectedID
+        held = []; lastTime = 0; recordingCount = 0; recordingBinding = selectedID
         recordingTiming = RecordingTiming(hasEvents: !(selected?.keys.isEmpty ?? true))
         recording = true; message = "正在录制 · 在此窗口按下键盘，点击结束录制完成。"
         monitor = NSEvent.addLocalMonitorForEvents(matching: [.keyDown, .keyUp, .flagsChanged]) { [weak self] event in
@@ -399,7 +429,16 @@ final class MacroStore: ObservableObject {
         edit { $0.keys.append(MacroStep(key: KeyNames.fromCode(code), action: down ? "down" : "up", waitMS: delay)) }
     }
     func detectButton() {
-        finishCapture(); stopPlayback(); detecting = true; message = "在窗口空白处按下要绑定的鼠标按钮。"
+        guard !stopping else { return }
+        finishCapture()
+        let request = captureRequest
+        stopPlayback { [weak self] in
+            guard let self = self, self.captureRequest == request else { return }
+            self.beginDetectingButton()
+        }
+    }
+    private func beginDetectingButton() {
+        detecting = true; message = "在窗口空白处按下要绑定的鼠标按钮。"
         monitor = NSEvent.addLocalMonitorForEvents(matching: [.leftMouseDown, .rightMouseDown, .otherMouseDown, .keyDown]) { [weak self] event in
             guard let self = self else { return event }
             if event.type == .keyDown { if event.keyCode == 53 { self.finishCapture() }; return nil }
@@ -408,6 +447,7 @@ final class MacroStore: ObservableObject {
         }
     }
     func finishCapture() {
+        captureRequest = UUID()
         if let monitor = monitor { NSEvent.removeMonitor(monitor) }; monitor = nil
         if recording {
             if selectedID == recordingBinding {

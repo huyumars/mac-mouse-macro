@@ -1,10 +1,7 @@
 use crate::keys::key_from_str;
 use rdev::{Button, Key};
 use serde::{Deserialize, Serialize};
-use std::{
-    env, fs,
-    path::{Path, PathBuf},
-};
+use std::{fs, path::Path};
 
 #[derive(Debug, Deserialize, Serialize, Clone)]
 #[serde(deny_unknown_fields)]
@@ -32,7 +29,6 @@ pub struct RepeatKey {
 #[derive(Debug, Deserialize, Serialize, Clone)]
 #[serde(untagged, deny_unknown_fields)]
 pub enum KeyConfig {
-    Simple(String),
     Recorded {
         key: String,
         action: KeyAction,
@@ -75,13 +71,10 @@ pub struct ResolvedRepeat {
 #[derive(Debug, Deserialize, Serialize, Clone)]
 #[serde(deny_unknown_fields)]
 pub struct Config {
-    pub mouse_button: Option<String>,
-    pub keys: Option<Vec<KeyConfig>>,
     #[serde(default = "default_interval")]
     pub interval_ms: u64,
     #[serde(default = "default_press")]
     pub press_duration_ms: u64,
-    #[serde(default)]
     pub bindings: Vec<Binding>,
 }
 fn default_interval() -> u64 {
@@ -89,30 +82,6 @@ fn default_interval() -> u64 {
 }
 fn default_press() -> u64 {
     30
-}
-
-impl Default for Config {
-    fn default() -> Self {
-        Self {
-            mouse_button: None,
-            keys: None,
-            interval_ms: 100,
-            press_duration_ms: 30,
-            bindings: vec![Binding {
-                name: None,
-                mouse_button: "Left".into(),
-                keys: vec![KeyConfig::Simple("a".into())],
-                repeat_keys: vec![],
-                interval_ms: None,
-                press_duration_ms: None,
-            }],
-        }
-    }
-}
-
-pub fn config_path() -> PathBuf {
-    PathBuf::from(env::var_os("HOME").unwrap_or_else(|| ".".into()))
-        .join(".config/mousehelper/config.toml")
 }
 
 pub fn parse_button(raw: &str) -> Result<Button, String> {
@@ -129,39 +98,16 @@ pub fn parse_button(raw: &str) -> Result<Button, String> {
 
 impl Config {
     pub fn load(path: &Path) -> Result<Self, String> {
-        match fs::read_to_string(path) {
-            Ok(text) => Self::parse(&text),
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(Self::default()),
-            Err(e) => Err(format!("Cannot read {}: {e}", path.display())),
-        }
+        let text =
+            fs::read_to_string(path).map_err(|e| format!("Cannot read {}: {e}", path.display()))?;
+        Self::parse(&text)
     }
     pub fn parse(text: &str) -> Result<Self, String> {
         let config: Self = toml::from_str(text).map_err(|e| e.to_string())?;
         config.resolve()?;
         Ok(config)
     }
-    pub fn normalized_bindings(&self) -> Vec<Binding> {
-        let mut bindings = self.bindings.clone();
-        if self.mouse_button.is_some() || self.keys.is_some() {
-            bindings.insert(
-                0,
-                Binding {
-                    name: None,
-                    mouse_button: self.mouse_button.clone().unwrap_or_else(|| "Left".into()),
-                    keys: self
-                        .keys
-                        .clone()
-                        .unwrap_or_else(|| vec![KeyConfig::Simple("a".into())]),
-                    repeat_keys: vec![],
-                    interval_ms: None,
-                    press_duration_ms: None,
-                },
-            );
-        }
-        bindings
-    }
     pub fn resolve(&self) -> Result<Vec<ResolvedBinding>, String> {
-        let bindings = self.normalized_bindings();
         let timing = |n: u64| {
             if n <= 600_000 {
                 Ok(n)
@@ -172,7 +118,7 @@ impl Config {
         timing(self.interval_ms)?;
         timing(self.press_duration_ms)?;
         let mut result: Vec<ResolvedBinding> = Vec::new();
-        for binding in bindings {
+        for binding in &self.bindings {
             let button = parse_button(&binding.mouse_button)?;
             if result.iter().any(|b| b.button == button) {
                 return Err(format!("Duplicate mouse binding: {}", binding.mouse_button));
@@ -183,7 +129,7 @@ impl Config {
             let press = timing(binding.press_duration_ms.unwrap_or(self.press_duration_ms))?;
             let gap = timing(binding.interval_ms.unwrap_or(self.interval_ms))?;
             let mut repeats: Vec<ResolvedRepeat> = Vec::new();
-            for repeat in binding.repeat_keys {
+            for repeat in &binding.repeat_keys {
                 let key = key_from_str(&repeat.key)
                     .ok_or_else(|| format!("Unknown repeat key: {}", repeat.key))?;
                 let interval_ms = timing(repeat.interval_ms)?;
@@ -212,14 +158,14 @@ impl Config {
                 .keys
                 .iter()
                 .any(|k| matches!(k, KeyConfig::Recorded { .. }));
-            for step in binding.keys {
+            for step in &binding.keys {
                 let (name, down, up) = match step {
                     KeyConfig::Recorded {
                         key,
                         action,
                         wait_ms,
                     } => {
-                        let k = key_from_str(&key).ok_or_else(|| format!("Unknown key: {key}"))?;
+                        let k = key_from_str(key).ok_or_else(|| format!("Unknown key: {key}"))?;
                         let is_down = matches!(action, KeyAction::Down);
                         if is_down {
                             if held.contains(&k) {
@@ -233,11 +179,10 @@ impl Config {
                                 .ok_or_else(|| format!("Key up without down: {key}"))?;
                             held.remove(index);
                         }
-                        actions.push(Action::Wait(timing(wait_ms)?));
+                        actions.push(Action::Wait(timing(*wait_ms)?));
                         actions.push(Action::Key(k, is_down));
                         continue;
                     }
-                    KeyConfig::Simple(key) => (key, press, gap),
                     KeyConfig::Detailed {
                         key,
                         press_ms,
@@ -248,7 +193,7 @@ impl Config {
                         timing(delay_ms.unwrap_or(gap))?,
                     ),
                 };
-                let key = key_from_str(&name).ok_or_else(|| format!("Unknown key: {name}"))?;
+                let key = key_from_str(name).ok_or_else(|| format!("Unknown key: {name}"))?;
                 if held.contains(&key) {
                     return Err(format!("Key already held: {name}"));
                 }
@@ -281,34 +226,117 @@ impl Config {
 #[cfg(test)]
 mod tests {
     use super::*;
+
     #[test]
-    fn legacy_and_timing() {
-        let c = Config::parse("mouse_button='Left'\nkeys=[{key='a',press_ms=7}]\npress_duration_ms=50\ninterval_ms=12").unwrap();
+    fn current_format_round_trips_and_uses_timing_defaults() {
+        let text = "press_duration_ms=50\ninterval_ms=12\n[[bindings]]\nname='Tap A'\nmouse_button='Left'\nkeys=[{key='a',press_ms=7}]";
+        let config = Config::parse(text).unwrap();
+        let resolved = config.resolve().unwrap();
+        assert_eq!(resolved[0].button, Button::Left);
+        assert!(matches!(resolved[0].actions[1], Action::Wait(7)));
+        assert!(matches!(resolved[0].actions[3], Action::Wait(12)));
+        assert!(resolved[0].repeats.is_empty());
+        let encoded = toml::to_string(&config).unwrap();
+        let reloaded = Config::parse(&encoded).unwrap();
+        assert_eq!(reloaded.bindings[0].name.as_deref(), Some("Tap A"));
+        let json = serde_json::to_value(&config).unwrap();
+        assert!(json.get("mouse_button").is_none());
+        assert!(json.get("keys").is_none());
+        assert!(json["bindings"][0].get("repeat_keys").is_none());
+        let decoded: Config = serde_json::from_value(json).unwrap();
         assert!(matches!(
-            c.resolve().unwrap()[0].actions[1],
+            decoded.resolve().unwrap()[0].actions[1],
             Action::Wait(7)
         ));
-        assert!(Config::parse("keys=['a']").unwrap().resolve().unwrap()[0].button == Button::Left);
     }
+
     #[test]
-    fn invalid_configs_are_rejected() {
-        for text in ["keys=['typo']", "keys=[]", "interval_ms=600001", "interval_mss=3", "[[bindings]]\nmouse_button='0'\nkeys=['a']\n[[bindings]]\nmouse_button='Left'\nkeys=['b']", "keys=[{key='a',action='up',wait_ms=0}]", "keys=[{key='a',action='down',wait_ms=0}]"] {
+    fn bindings_are_required_but_may_be_empty() {
+        let config = Config::parse("bindings=[]").unwrap();
+        assert!(config.resolve().unwrap().is_empty());
+        assert_eq!(config.interval_ms, 100);
+        assert_eq!(config.press_duration_ms, 30);
+        assert!(Config::parse(&toml::to_string(&config).unwrap())
+            .unwrap()
+            .bindings
+            .is_empty());
+        assert!(serde_json::from_str::<Config>(r#"{"bindings":[]}"#)
+            .unwrap()
+            .resolve()
+            .unwrap()
+            .is_empty());
+        for text in ["", "interval_ms=100", "press_duration_ms=30"] {
+            assert!(Config::parse(text).is_err(), "{text}");
+        }
+        assert!(serde_json::from_str::<Config>(r#"{"interval_ms":100}"#).is_err());
+    }
+
+    #[test]
+    fn legacy_and_unknown_fields_are_rejected() {
+        for text in [
+            "mouse_button='Left'\nkeys=[{key='a'}]\nbindings=[]",
+            "keys=[]\nbindings=[]",
+            "mouse_button='Left'\nbindings=[]",
+            "interval_mss=3\nbindings=[]",
+            "[[bindings]]\nmouse_button='Left'\nkeys=['a']",
+            "[[bindings]]\nmouse_button='Left'\nkeys=[{key='a',unknown=3}]",
+            "[[bindings]]\nmouse_button='Left'\nkeys=[{key='a',wait_ms=0}]",
+            "[[bindings]]\nmouse_button='Left'\nkeys=[{key='a',action='down',wait_ms=0,press_ms=1}]",
+            "[[bindings]]\nmouse_button='Left'\nkeys=[{key='a'}]\nunknown=1",
+        ] {
+            assert!(Config::parse(text).is_err(), "{text}");
+        }
+        for json in [
+            r#"{"bindings":[],"keys":[]}"#,
+            r#"{"bindings":[{"mouse_button":"Left","keys":["a"]}]}"#,
+        ] {
+            assert!(serde_json::from_str::<Config>(json).is_err(), "{json}");
+        }
+    }
+
+    #[test]
+    fn invalid_bindings_and_timings_are_rejected() {
+        for text in [
+            "bindings=[]\ninterval_ms=600001",
+            "bindings=[]\npress_duration_ms=600001",
+            "[[bindings]]\nmouse_button='Left'\nkeys=[]",
+            "[[bindings]]\nmouse_button='Left'\nkeys=[{key='typo'}]",
+            "[[bindings]]\nmouse_button='Left'\nkeys=[{key='a',press_ms=600001}]",
+            "[[bindings]]\nmouse_button='Left'\nkeys=[{key='a',delay_ms=600001}]",
+            "[[bindings]]\nmouse_button='0'\nkeys=[{key='a'}]\n[[bindings]]\nmouse_button='Left'\nkeys=[{key='b'}]",
+            "[[bindings]]\nmouse_button='Left'\nkeys=[{key='a',action='up',wait_ms=0}]",
+            "[[bindings]]\nmouse_button='Left'\nkeys=[{key='a',action='down',wait_ms=0}]",
+            "[[bindings]]\nmouse_button='Left'\nkeys=[{key='a',action='down',wait_ms=0},{key='A',action='down',wait_ms=0}]",
+        ] {
             assert!(Config::parse(text).is_err(), "{text}");
         }
     }
+
     #[test]
-    fn invalid_file_is_not_overwritten() {
-        let p = std::env::temp_dir().join(format!("mouse-macro-test-{}.toml", std::process::id()));
-        fs::write(&p, "broken = [").unwrap();
-        assert!(Config::load(&p).is_err());
-        assert_eq!(fs::read_to_string(&p).unwrap(), "broken = [");
-        fs::remove_file(p).unwrap();
+    fn missing_and_invalid_files_never_fall_back_or_overwrite() {
+        let invalid = std::env::temp_dir().join(format!(
+            "mousehelper-invalid-config-test-{}.toml",
+            std::process::id()
+        ));
+        fs::write(&invalid, "broken = [").unwrap();
+        assert!(Config::load(&invalid).is_err());
+        assert_eq!(fs::read_to_string(&invalid).unwrap(), "broken = [");
+        fs::remove_file(&invalid).unwrap();
+        assert!(Config::load(&invalid).is_err());
+        assert!(!invalid.exists());
     }
+
     #[test]
-    fn recorded_chord() {
-        let c = Config::parse("keys=[{key='ctrl',action='down',wait_ms=0},{key='a',action='down',wait_ms=10},{key='a',action='up',wait_ms=20},{key='ctrl',action='up',wait_ms=0}]").unwrap();
-        assert_eq!(c.resolve().unwrap()[0].actions.len(), 9);
+    fn recorded_chord_is_preserved() {
+        let config = Config::parse("[[bindings]]\nmouse_button='Left'\nkeys=[{key='ctrl',action='down',wait_ms=0},{key='a',action='down',wait_ms=10},{key='a',action='up',wait_ms=20},{key='ctrl',action='up',wait_ms=0}]").unwrap();
+        let resolved = config.resolve().unwrap();
+        assert_eq!(resolved[0].actions.len(), 9);
+        assert!(matches!(resolved[0].actions[2], Action::Wait(10)));
+        assert!(matches!(resolved[0].actions[4], Action::Wait(20)));
+        let reloaded = Config::parse(&toml::to_string(&config).unwrap()).unwrap();
+        assert_eq!(reloaded.resolve().unwrap()[0].actions.len(), 9);
     }
+
     #[test]
     fn repeat_only_bindings_inherit_press_and_round_trip() {
         let text = "press_duration_ms=40\n[[bindings]]\nmouse_button='3'\nrepeat_keys=[{key='R',interval_ms=4000},{key='T',interval_ms=10000,press_ms=20}]";
@@ -326,16 +354,7 @@ mod tests {
         let local = Config::parse("press_duration_ms=40\n[[bindings]]\nmouse_button='3'\npress_duration_ms=25\nrepeat_keys=[{key='r',interval_ms=4000}]").unwrap();
         assert_eq!(local.resolve().unwrap()[0].repeats[0].press_ms, 25);
     }
-    #[test]
-    fn legacy_configs_do_not_gain_repeat_fields() {
-        let config = Config::parse("mouse_button='Left'\nkeys=['a']").unwrap();
-        assert!(config.resolve().unwrap()[0].repeats.is_empty());
-        assert!(config.normalized_bindings()[0].repeat_keys.is_empty());
-        let encoded = serde_json::to_string(&Config::default()).unwrap();
-        assert!(!encoded.contains("repeat_keys"));
-        let decoded: Config = serde_json::from_str(&encoded).unwrap();
-        assert!(decoded.resolve().unwrap()[0].repeats.is_empty());
-    }
+
     #[test]
     fn invalid_repeats_are_rejected() {
         for repeats in [
