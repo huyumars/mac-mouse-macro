@@ -4,7 +4,7 @@ on:
   pull_request:
     branches: [main]
   push:
-    branches: [main]
+    branches: ['**']
     tags: ['v*']
 
 permissions:
@@ -12,6 +12,9 @@ permissions:
 
 jobs:
   build:
+    concurrency:
+      group: macos-${{ github.ref }}
+      cancel-in-progress: ${{ github.ref_type != 'tag' }}
     runs-on: macos-15
     timeout-minutes: 25
     steps:

@@ -138,7 +138,7 @@ repeat_keys = [
 
 ## CI 与发布
 
-向 `main` 提交 PR 或推送代码时，GitHub Actions 会检查 Rust 格式、运行 Clippy、Rust 和 Swift 测试，然后构建通用 DMG 并校验两个可执行文件的架构、应用签名和镜像完整性。可从工作流的 `mouseHelper-universal` 产物中下载 DMG 和 SHA-256 校验文件。
+推送分支或向 `main` 提交 PR 时，GitHub Actions 会检查 Rust 格式、运行 Clippy、Rust 和 Swift 测试，然后构建通用 DMG 并校验两个可执行文件的架构、应用签名和镜像完整性。可从工作流的 `mouseHelper-universal` 产物中下载 DMG 和 SHA-256 校验文件。
 
 发布时，保持 `Cargo.toml` 的 `version`、`Cargo.lock` 和 `macos/Info.plist` 的 `CFBundleShortVersionString` 一致，递增 `CFBundleVersion`。在要发布的提交上推送对应的版本标签（例如 `v0.3.0`）。只有版本匹配且检查通过后，工作流才会创建 GitHub Release，附上 DMG、校验文件和自动生成的发行说明。
 
