@@ -46,7 +46,8 @@ if [[ "${1:-}" == --dmg ]]; then
   lipo -create "$work/arm64" "$work/x86_64" -output "$bin/mouseHelper"
   lipo -create target/{aarch64,x86_64}-apple-darwin/release/mousehelper-engine -output "$bin/mouseHelper-engine"
   for executable in "$bin/mouseHelper" "$bin/mouseHelper-engine"; do
-    lipo "$executable" -verify_arch arm64 x86_64
+    lipo "$executable" -verify_arch arm64
+    lipo "$executable" -verify_arch x86_64
   done
 else
   cargo build --locked --release
