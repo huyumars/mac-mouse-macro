@@ -12,9 +12,11 @@
 
 ## macOS 快速开始
 
-### 1. 构建并打开应用
+### 1. 安装或构建应用
 
-需要 **macOS 12+**、Rust 和 Xcode Command Line Tools。
+发布后可从 [GitHub Releases](https://github.com/huyumars/mac-mouse-macro/releases) 下载 `mouseHelper-<版本>-universal.dmg`，支持 Apple 芯片和 Intel Mac。打开镜像，把应用拖入 Applications。发布包使用临时签名（ad hoc），未使用 Developer ID 签名或经过 Apple 公证，macOS 可能阻止直接打开。
+
+也可以从源码构建当前架构的应用。需要 **macOS 12+**、Rust 和 Xcode Command Line Tools。
 
 ```sh
 git clone https://github.com/huyumars/mac-mouse-macro.git
@@ -105,7 +107,7 @@ open "target/mouseHelper.app"
 
 设置保存在 `~/.config/mousehelper/config.toml`，与旧版的 `~/.config/mouse-macro/config.toml` 独立。首次打开时显示空的宏列表，保存后才创建配置文件。现在仅支持 UI 写入的多绑定格式，已移除旧版顶层单绑定和字符串按键简写；旧格式文件会报错，请在 UI 中重新创建宏。
 
-保存时会检查外部文件修改；有冲突时保留当前编辑并提示重新加载。空宏（序列和循环均为空）、重复按钮绑定和未配对的录制事件不能覆盖已保存内容。录制的物理键码受键盘布局影响。
+保存前会检查配置大小（上限 4 MiB）和外部文件修改；有冲突时保留当前编辑并提示重新加载。空宏（序列和循环均为空）、重复按钮绑定和未配对的录制事件不能覆盖已保存内容。录制的物理键码受键盘布局影响。
 
 ## 开发说明
 
@@ -134,6 +136,20 @@ repeat_keys = [
 
 多个绑定或独立循环共享同一按键时，最后一个持有者释放后才发送松开事件。非 macOS 的底层事件实现保留作平台代码，当前应用构建与实机验证以 macOS 为准。
 
+## CI 与发布
+
+向 `main` 提交 PR 或推送代码时，GitHub Actions 会检查 Rust 格式、运行 Clippy、Rust 和 Swift 测试，然后构建通用 DMG 并校验两个可执行文件的架构、应用签名和镜像完整性。可从工作流的 `mouseHelper-universal` 产物中下载 DMG 和 SHA-256 校验文件。
+
+发布时，保持 `Cargo.toml` 的 `version`、`Cargo.lock` 和 `macos/Info.plist` 的 `CFBundleShortVersionString` 一致，递增 `CFBundleVersion`。在要发布的提交上推送对应的版本标签（例如 `v0.3.0`）。只有版本匹配且检查通过后，工作流才会创建 GitHub Release，附上 DMG、校验文件和自动生成的发行说明。
+
+本地打包需要含 arm64 和 x86_64 兼容库的 Swift 工具链。以下命令只构建并校验镜像，不发布版本。
+
+```sh
+rustup target add aarch64-apple-darwin x86_64-apple-darwin
+./scripts/build-macos.sh --dmg
+(cd target && shasum -a 256 -c mouseHelper-*-universal.dmg.sha256)
+```
+
 ## 结构与验证
 
 - `src/config.rs`：当前配置格式、严格校验和时间解析。
@@ -147,13 +163,13 @@ repeat_keys = [
 
 ```sh
 cargo fmt --check
-cargo test --offline
-cargo clippy --offline --all-targets -- -D warnings
+cargo test --locked
+cargo clippy --locked --all-targets -- -D warnings
 ./scripts/build-macos.sh
 ./scripts/test-macos.sh
 ```
 
-回归测试覆盖当前格式往返、旧格式拒绝、首次空配置、时间覆盖、无效配置不覆盖文件、录制事件配对、快速释放 / 重按、切换模式的开始 / 停止和重复按下去重、独立循环周期、并发绑定共享按键、macOS 键码映射，以及后端暂停时 UI 停止操作不阻塞。
+回归测试覆盖配置超限保护、鼠标按钮别名、零延时循环、混合序列末尾间隔、当前格式往返、旧格式拒绝、首次空配置、时间覆盖、无效配置不覆盖文件、录制事件配对、快速释放 / 重按、切换模式的开始 / 停止和重复按下去重、独立循环周期、并发绑定共享按键、macOS 键码映射，以及后端暂停时 UI 停止操作不阻塞。
 
 已验证 macOS 界面、宏增删、中文命名、按钮绑定、保存重载、普通键与 Shift 组合键录制、固定录制时间（50/30 ms 及自定义 80/45 ms）、系统权限检测与宏启用。真实目标应用中的持续回放和松开停止，仍需结合实际鼠标验收；Linux / Windows 尚未实机验证。
 
