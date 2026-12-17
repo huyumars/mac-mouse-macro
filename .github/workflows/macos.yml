@@ -4,8 +4,9 @@ on:
   pull_request:
     branches: [main]
   push:
-    branches: ['**']
+    branches: [main]
     tags: ['v*']
+  workflow_dispatch:
 
 permissions:
   contents: read

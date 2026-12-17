@@ -99,7 +99,9 @@ open "target/mouseHelper.app"
 
 录制间隔与按下时间会记住上次设置。组合键的修饰键保持到相应释放事件，不会被强制提前松开。
 
-点击右上角 **「启用宏」**，应用会保存并启动。切换到目标应用后，根据宏的执行方式触发：**按住执行**，或 **按一下开始、再按一下停止**。点击「停止宏」或退出应用也会释放宏按键。
+「循环周期」包含末尾间隔，整段序列的时间都为零时按 1 ms 计算。
+
+点击右上角 **「启用宏」**，应用会保存并启动。如果已删除所有宏，启用操作会保留原文件。要保存空列表，请点击「保存更改」。切换到目标应用后，根据宏的执行方式触发：**按住执行**，或 **按一下开始、再按一下停止**。点击「停止宏」或退出应用也会释放宏按键。
 
 运行期间修改并保存宏后，需要停止并重新启用才会生效。录制开始前会自动停止播放。
 
@@ -138,7 +140,7 @@ repeat_keys = [
 
 ## CI 与发布
 
-推送分支或向 `main` 提交 PR 时，GitHub Actions 会检查 Rust 格式、运行 Clippy、Rust 和 Swift 测试，然后构建通用 DMG 并校验两个可执行文件的架构、应用签名和镜像完整性。可从工作流的 `mouseHelper-universal` 产物中下载 DMG 和 SHA-256 校验文件。
+向 `main` 推送代码或提交 PR 时，GitHub Actions 会检查 Rust 格式、运行 Clippy、Rust 和 Swift 测试，然后构建通用 DMG 并校验两个可执行文件的架构、应用签名和镜像完整性。其他分支可在 Actions 中选择「Run workflow」手动构建。可从工作流的 `mouseHelper-universal` 产物中下载 DMG 和 SHA-256 校验文件。
 
 发布时，保持 `Cargo.toml` 的 `version`、`Cargo.lock` 和 `macos/Info.plist` 的 `CFBundleShortVersionString` 一致，递增 `CFBundleVersion`。在要发布的提交上推送对应的版本标签（例如 `v0.3.0`）。只有版本匹配且检查通过后，工作流才会创建 GitHub Release，附上 DMG、校验文件和自动生成的发行说明。
 
