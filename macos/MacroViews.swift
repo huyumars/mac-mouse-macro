@@ -191,7 +191,7 @@ struct MacroWorkspace: View {
         VStack(alignment: .leading, spacing: 0) {
             HStack {
                 Text("按键序列").font(.system(size: 12, weight: .semibold))
-                Text("\(macro.keys.count) 个事件 · \(store.totalDuration) ms").font(.system(size: 10, design: .monospaced)).foregroundColor(subdued)
+                Text("\(macro.keys.count) 个事件 · 循环周期 \(store.sequencePeriodMS) ms").font(.system(size: 10, design: .monospaced)).foregroundColor(subdued)
                 Spacer()
             }.padding(.top, 23).padding(.bottom, 13)
             ScrollViewReader { reader in

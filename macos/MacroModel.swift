@@ -173,9 +173,21 @@ final class MacroStore: ObservableObject {
     }
     var selected: MacroBinding? { document.bindings.first { $0.id == selectedID } }
     var controlsLocked: Bool { recording || detecting || stopping }
-    var totalDuration: Int {
-        guard let macro = selected else { return 0 }
-        return macro.keys.reduce(0) { $0 + ($1.action == nil ? ($1.pressMS ?? macro.pressDurationMS ?? document.pressDurationMS) + ($1.delayMS ?? macro.intervalMS ?? document.intervalMS) : ($1.waitMS ?? 0)) }
+    var sequencePeriodMS: Int {
+        guard let macro = selected, !macro.keys.isEmpty else { return 0 }
+        let gap = macro.intervalMS ?? document.intervalMS
+        let press = macro.pressDurationMS ?? document.pressDurationMS
+        var duration = 0
+        for step in macro.keys {
+            if step.action == nil {
+                duration += (step.pressMS ?? press) + (step.delayMS ?? gap)
+            } else {
+                duration += step.waitMS ?? 0
+            }
+        }
+        // Match Config::resolve: a tap already includes its trailing delay.
+        if macro.keys.last?.action != nil { duration += gap }
+        return max(1, duration)
     }
     func edit(_ body: (inout MacroBinding) -> Void) {
         guard let index = document.bindings.firstIndex(where: { $0.id == selectedID }) else { return }
@@ -334,8 +346,8 @@ final class MacroStore: ObservableObject {
     func togglePlayback() {
         guard !stopping else { return }
         if running { stopPlayback(); return }
-        guard save() else { return }
         guard !document.bindings.isEmpty else { error = "先创建一个宏，再启用鼠标绑定。"; return }
+        guard save() else { return }
         let p = Process(); p.executableURL = engineURL; p.arguments = ["--play", configURL.path]
         let pipe = Pipe(), output = Pipe(); control = pipe; p.standardInput = pipe; p.standardOutput = output; p.standardError = output
         p.terminationHandler = { [weak self] ended in

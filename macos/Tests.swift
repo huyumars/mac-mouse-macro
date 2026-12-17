@@ -39,6 +39,30 @@ struct ModelTests {
         precondition(fresh.save())
         fresh.load()
         precondition(fresh.document.bindings.isEmpty)
+        // Trying to enable an empty draft must not commit the deletion.
+        fresh.addMacro(); fresh.addStep()
+        precondition(fresh.sequencePeriodMS == 130)
+        precondition(fresh.save())
+        let beforeDelete = try Data(contentsOf: freshPath)
+        fresh.deleteMacro()
+        fresh.togglePlayback()
+        let afterEnable = try Data(contentsOf: freshPath)
+        precondition(afterEnable == beforeDelete && fresh.dirty && !fresh.running && fresh.error != nil)
+        fresh.error = nil; fresh.load()
+        precondition(fresh.document.bindings.count == 1)
+        fresh.edit { $0.keys = [MacroStep(key: "a", action: "down", waitMS: 0),
+                                MacroStep(key: "a", action: "up", waitMS: 30)] }
+        precondition(fresh.sequencePeriodMS == 130)
+        fresh.edit { $0.intervalMS = 20 }
+        precondition(fresh.sequencePeriodMS == 50)
+        fresh.edit { $0.keys.append(MacroStep(key: "b", pressMS: 10, delayMS: 7)) }
+        precondition(fresh.sequencePeriodMS == 47)
+        fresh.edit { $0.keys = [MacroStep(key: "a", pressMS: 0, delayMS: 0)] }
+        precondition(fresh.sequencePeriodMS == 1)
+        fresh.deleteMacro()
+        precondition(fresh.sequencePeriodMS == 0 && fresh.save())
+        fresh.load()
+        precondition(fresh.document.bindings.isEmpty)
         // JSON fits the helper's input limit, but expanded TOML cannot be reopened.
         let original = try Data(contentsOf: freshPath)
         fresh.addMacro()
