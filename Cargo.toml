@@ -1,8 +1,8 @@
 [package]
-name = "mouse-macro"
-version = "0.2.0"
+name = "mousehelper-engine"
+version = "0.3.0"
 edition = "2021"
-description = "A mouse macro application: hold a mouse button to repeatedly simulate keyboard presses"
+description = "Internal playback and configuration backend for the mouseHelper macOS app"
 
 [dependencies]
 rdev = "0.5"

@@ -1,24 +1,28 @@
-# Mouse Macro
+# mouseHelper
 
-按住鼠标按钮，循环播放键盘宏；松开立即取消并释放宏按键。支持多个鼠标绑定、侧键、独立时间设置，以及 macOS 原生配置和录制窗口。
+<img src="macos/Assets/AppIcon.png" alt="mouseHelper 应用图标" width="96">
+
+为鼠标按钮绑定键盘宏，支持“按住执行”和“按一下开始、再按一下停止”两种执行方式，以及多个鼠标绑定、侧键、独立循环按键和 macOS 原生录制窗口。
 
 ## 界面预览
 
 原生 SwiftUI + AppKit 三栏工作区：左侧管理宏，中间选择鼠标按钮，右侧编辑按键序列。日常使用无需编辑配置文件。
 
-![Mouse Macro：宏列表、鼠标按钮绑定和按键编辑器](docs/images/macro-editor.jpg)
+![mouseHelper：宏列表、鼠标按钮绑定和按键编辑器](docs/images/macro-editor.jpg)
 
 ## macOS 快速开始
 
-### 1. 构建并打开应用
+### 1. 安装或构建应用
 
-需要 **macOS 12+**、Rust 和 Xcode Command Line Tools。
+发布后可从 [GitHub Releases](https://github.com/huyumars/mac-mouse-macro/releases) 下载 `mouseHelper-<版本>-universal.dmg`，支持 Apple 芯片和 Intel Mac。打开镜像，把应用拖入 Applications。发布包使用临时签名（ad hoc），未使用 Developer ID 签名或经过 Apple 公证，macOS 可能阻止直接打开。
+
+也可以从源码构建当前架构的应用。需要 **macOS 12+**、Rust 和 Xcode Command Line Tools。
 
 ```sh
 git clone https://github.com/huyumars/mac-mouse-macro.git
 cd mac-mouse-macro
 ./scripts/build-macos.sh
-open "target/Mouse Macro.app"
+open "target/mouseHelper.app"
 ```
 
 脚本生成本地签名的 `.app`，可复制到 Applications 后使用。首次构建会下载 Cargo 依赖。建议先确定应用的存放位置，再进行授权；重新编译或移动应用后，系统可能要求重新授权。
@@ -32,7 +36,7 @@ open "target/Mouse Macro.app"
 | 辅助功能 | 发送模拟键盘按键 |
 | 输入监控 | 监听全局鼠标按钮 |
 
-点击 **「请求系统授权」** 后，根据 macOS 提示完成授权。若系统没有弹窗，点击对应的 **「打开系统设置」**，在列表中打开 Mouse Macro 的开关。
+点击 **「请求系统授权」** 后，根据 macOS 提示完成授权。若系统没有弹窗，点击对应的 **「打开系统设置」**，在列表中打开 mouseHelper 的开关。
 
 列表中没有应用时，可点击 **「在 Finder 中显示当前应用」**，再用系统设置中的 **＋** 添加该应用，或把它拖入列表。授权完成后返回应用，点击 **「重新检测」**；必要时完全退出并重新打开应用。
 
@@ -45,8 +49,16 @@ open "target/Mouse Macro.app"
 1. 点击左侧 **「新建宏」**，在右侧标题处输入名称。
 2. 点击鼠标示意图上的左键、右键、中键或侧键，为当前宏选择触发按钮。
 3. 不确定侧键编号时，点击 **「识别实际鼠标按钮」**，在窗口空白处按下目标按钮；按 Esc 可取消识别。
+4. 在编辑区 **「执行方式」** 中选择：**「按住执行」**（默认）或 **「按下切换」**。
 
 一个鼠标按钮只能绑定一个宏。鼠标示意图的侧键位置仅供参考，实际编号以识别结果为准。
+
+- **按住执行**：按住绑定的鼠标按钮开始，松开立即停止。
+- **按下切换**：第一次按下开始循环，松开后继续运行；第二次按下立即停止。再次启动会从序列开头重新执行，独立循环键也重新计时。
+
+每个宏可以选择不同方式，均适用于按键序列和独立循环。全局“停止宏”、退出应用或开始录制会停止所有宏并释放按键。
+
+![mouseHelper 执行方式：按住执行或按下切换](docs/images/execution-modes.png)
 
 ### 4. 录制或手动编辑按键
 
@@ -64,7 +76,17 @@ open "target/Mouse Macro.app"
 
 录制支持组合键与左右修饰键，保留按下 / 松开顺序和重叠关系。新录制会**追加到当前宏末尾**；切换窗口会自动结束录制，尚未松开的键会补上释放事件。只录制此窗口的键盘输入，不录制其他应用输入或鼠标移动，单次最多 10000 个事件。
 
-### 5. 调整时间并启用宏
+### 5. 设置独立循环（Repeat）
+
+在宏编辑区选择 **「独立循环」**，点击 **「添加循环键」**。每项可选择按键，循环周期和按住时长均直接以毫秒（ms）设置，支持 50 ms 这样的短周期。
+
+例如添加 `R`，设为 **每 4000 ms（4 秒）一次**；再添加 `T`，设为 **每 10000 ms（10 秒）一次**。启动该宏时，两键立即各按一次，此后 R 在第 4、8、12…秒触发，T 在第 10、20…秒触发，各自独立计时。可以只配置循环键，也可同时保留按键序列。
+
+![mouseHelper 独立循环界面：R 每 4000 ms、T 每 10000 ms](docs/images/repeat-keys.png)
+
+循环周期是两次按下之间的时间，范围 1–600000 ms；按住时长不能超过周期。按住模式松开按钮时停止，切换模式再次按下按钮时停止；所有循环一起停止并释放按键，重新启动后从头计时。保存后停止并重新启用宏，使修改生效。
+
+### 6. 调整时间并启用宏
 
 | 控件 | 作用 |
 | --- | --- |
@@ -77,73 +99,62 @@ open "target/Mouse Macro.app"
 
 录制间隔与按下时间会记住上次设置。组合键的修饰键保持到相应释放事件，不会被强制提前松开。
 
-点击右上角 **「启用宏」**，应用会保存并启动。切换到目标应用后，**按住已绑定的鼠标按钮循环播放，松开停止**。点击「停止宏」或退出应用也会释放宏按键。
+「循环周期」包含末尾间隔，整段序列的时间都为零时按 1 ms 计算。
+
+点击右上角 **「启用宏」**，应用会保存并启动。如果已删除所有宏，启用操作会保留原文件。要保存空列表，请点击「保存更改」。切换到目标应用后，根据宏的执行方式触发：**按住执行**，或 **按一下开始、再按一下停止**。点击「停止宏」或退出应用也会释放宏按键。
 
 运行期间修改并保存宏后，需要停止并重新启用才会生效。录制开始前会自动停止播放。
 
-### 保存与兼容性
+### 保存设置
 
-设置保存在 `~/.config/mouse-macro/config.toml`。UI 自动读取旧版单绑定和多绑定配置，保存时统一为多绑定格式，保留全局、当前绑定及单键时间。无需手工迁移。
+设置保存在 `~/.config/mousehelper/config.toml`，与旧版的 `~/.config/mouse-macro/config.toml` 独立。首次打开时显示空的宏列表，保存后才创建配置文件。现在仅支持 UI 写入的多绑定格式，已移除旧版顶层单绑定和字符串按键简写；旧格式文件会报错，请在 UI 中重新创建宏。
 
-保存时会检查外部文件修改；有冲突时保留当前编辑并提示重新加载。空宏、重复按钮绑定和未配对的录制事件不能覆盖已保存内容。录制的物理键码受键盘布局影响。
+配置读写在后台完成，格式转换超过 15 秒会中止并保留原文件。保存前会检查配置大小（上限 4 MiB）和外部文件修改；有冲突时保留当前编辑并提示重新加载。空宏（序列和循环均为空）、重复按钮绑定和未配对的录制事件不能覆盖已保存内容。录制的物理键码受键盘布局影响。
 
-## 命令行
+## 开发说明
 
-```sh
-cargo build --release
-cargo run -- --identify                  # 显示鼠标按钮 ID
-cargo run                              # 读取默认路径并运行
-cargo run -- --config /path/config.toml # 自定义配置路径
-cargo run -- --print-config             # 输出配置；不存在时输出默认示例
-cargo run -- --check-config < config.toml
-```
+Rust 程序仅作为应用的内部后端，用于配置格式校验、权限检测和按键播放。已移除独立终端运行、按钮识别命令、配置打印和旧版格式转换；按钮识别在 UI 中完成。播放始终由 UI 通过标准输入控制，UI 退出或关闭管道后停止并释放按键。
 
-默认路径为 `~/.config/mouse-macro/config.toml`。文件不存在时 CLI 使用内存中的默认配置（Left → a）；UI 保存时才创建文件。读取或解析失败会报错，不会覆盖原配置或悄悄启用默认宏。`Ctrl+C` / `SIGTERM` 在 macOS/Linux 会先释放宏按键再退出。`--controlled` 供 UI 使用：标准输入收到数据或 EOF 时退出。
-
-Linux / Windows 保留 `rdev` 后端；Linux 需要 X11 和相关开发库。此次改动在 macOS 编译测试，未在 Linux / Windows 实机验证。录制生成的 `keycode:N` 仅适用于 macOS。
-
-## 配置
+配置只使用 `[[bindings]]`，每个按键都是对象；`bindings = []` 表示尚未添加宏。以下是当前格式示例，日常设置请使用 UI：
 
 ```toml
 interval_ms = 100
 press_duration_ms = 30
 
 [[bindings]]
+name = "按键序列与独立循环"
 mouse_button = "4"
-interval_ms = 80
-keys = ["a", { key = "b", press_ms = 50, delay_ms = 150 }]
-
-[[bindings]]
-mouse_button = "Right"
-keys = ["1", "2", "kp3"]
-```
-
-时间优先级：单个按键 > 当前绑定 > 全局默认值。`press_ms` 为按住时间；`delay_ms` 为释放后到下一按键的间隔。单位毫秒，范围 0–600000；全零配置仍会在每轮之间让出调度，避免空转。
-
-鼠标名称支持 `Left` / `Right` / `Middle`（不区分大小写），数字 `0` / `1` / `2` 对应这三个按钮，其余数字为侧键 ID。不要猜测侧键编号，使用 `--identify` 查看。重复绑定同一按钮、未知按键、空按键列表和无效录制会被拒绝。
-
-旧版顶层 `mouse_button` / `keys` 仍然兼容，也可以与不同按钮的 `[[bindings]]` 共存。仅写 `keys` 时默认绑定 Left。
-
-常用按键：字母、数字、`enter`、`space`、方向键、`tab`、`esc`、`backspace`、`delete`、`home`、`end`、`pageup`、`pagedown`、`f1`–`f12`、`ctrl`、`shift`、`alt`、`cmd`、`rctrl`、`rshift`、`rcmd`、`altgr`、`kp0`–`kp9`、`kpenter` 和常见符号。简单序列逐个按下并释放；组合键使用录制事件格式：
-
-```toml
-[[bindings]]
-mouse_button = "Middle"
-keys = [
-  { key = "cmd", action = "down", wait_ms = 0 },
-  { key = "a", action = "down", wait_ms = 10 },
-  { key = "a", action = "up", wait_ms = 40 },
-  { key = "cmd", action = "up", wait_ms = 0 },
+mode = "toggle"
+keys = [{ key = "a" }, { key = "b", press_ms = 50, delay_ms = 150 }]
+repeat_keys = [
+  { key = "r", interval_ms = 4000, press_ms = 30 },
+  { key = "t", interval_ms = 10000, press_ms = 30 },
 ]
 ```
 
-`wait_ms` 是本事件执行前的等待时间；录制序列结束后使用绑定的 `interval_ms` 作为循环间隔。每次按下必须有对应松开。
+`mode` 支持 `"hold"`（按住执行，省略时默认）和 `"toggle"`（按下切换），未知值会被拒绝。
 
-多个绑定共享同一按键时，调度器在最后一个绑定松开该键后才发送释放，避免相互打断。
+单键时间覆盖当前宏时间，宏时间覆盖全局默认值。录制事件使用 `{ key = "a", action = "down", wait_ms = 0 }` 和对应的 `up`；每次按下必须有配对的松开。`wait_ms` 是本事件执行前的等待，`press_ms` 是按住时长，`delay_ms` 是单键释放后的等待。所有时间均为毫秒；独立循环周期必须大于零，按住时长不能超过周期。
+
+多个绑定或独立循环共享同一按键时，最后一个持有者释放后才发送松开事件。非 macOS 的底层事件实现保留作平台代码，当前应用构建与实机验证以 macOS 为准。
+
+## CI 与发布
+
+向 `main` 推送代码或提交 PR 时，GitHub Actions 会检查 Rust 格式、运行 Clippy、Rust 和 Swift 测试，然后构建通用 DMG 并校验两个可执行文件的架构、应用签名和镜像完整性。其他分支可在 Actions 中选择「Run workflow」手动构建。可从工作流的 `mouseHelper-universal` 产物中下载 DMG 和 SHA-256 校验文件。
+
+发布时，保持 `Cargo.toml` 的 `version`、`Cargo.lock` 和 `macos/Info.plist` 的 `CFBundleShortVersionString` 一致，递增 `CFBundleVersion`。在要发布的提交上推送对应的版本标签（例如 `v0.3.0`）。只有版本匹配且检查通过后，工作流才会创建 GitHub Release，附上 DMG、校验文件和自动生成的发行说明。
+
+本地打包需要含 arm64 和 x86_64 兼容库的 Swift 工具链。以下命令只构建并校验镜像，不发布版本。
+
+```sh
+rustup target add aarch64-apple-darwin x86_64-apple-darwin
+./scripts/build-macos.sh --dmg
+(cd target && shasum -a 256 -c mouseHelper-*-universal.dmg.sha256)
+```
 
 ## 结构与验证
 
-- `src/config.rs`：兼容旧配置、严格校验和时间解析。
+- `src/config.rs`：当前配置格式、严格校验和时间解析。
 - `src/engine.rs`：单线程调度、取消播放、共享按键状态。
 - `src/keys.rs`：按键名称和别名。
 - `src/platform.rs`：macOS 事件监听、键码、组合键状态，以及其他平台后端。
@@ -154,14 +165,16 @@ keys = [
 
 ```sh
 cargo fmt --check
-cargo test --offline
-cargo clippy --offline --all-targets -- -D warnings
+cargo test --locked
+cargo clippy --locked --all-targets -- -D warnings
 ./scripts/build-macos.sh
 ./scripts/test-macos.sh
 ```
 
-回归测试覆盖旧配置、时间覆盖、无效配置不覆盖文件、录制事件配对、快速释放 / 重按、并发绑定共享按键和 macOS 键码映射。
+回归测试覆盖空列表启用保护、保存期间的编辑、转换超时、循环周期显示、播放调度、配置超限保护、鼠标按钮别名、零延时循环、混合序列末尾间隔、当前格式往返、旧格式拒绝、首次空配置、时间覆盖、无效配置不覆盖文件、录制事件配对、快速释放 / 重按、切换模式的开始 / 停止和重复按下去重、独立循环周期、并发绑定共享按键、macOS 键码映射，以及后端暂停时 UI 停止操作不阻塞。
 
 已验证 macOS 界面、宏增删、中文命名、按钮绑定、保存重载、普通键与 Shift 组合键录制、固定录制时间（50/30 ms 及自定义 80/45 ms）、系统权限检测与宏启用。真实目标应用中的持续回放和松开停止，仍需结合实际鼠标验收；Linux / Windows 尚未实机验证。
 
-界面交互参考：[Logitech Gaming Software 官方手册](https://www.logitech.com/assets/51813/3/lgs-guide.pdf)中的按钮分配、按键事件编辑与按住重复模式。项目仅实现现有的按住重复模式，未添加无效的切换 / 单次播放选项。
+应用已更名为 `mouseHelper`，Bundle ID 为 `local.mousehelper.app`，配置目录也改为 `~/.config/mousehelper/`。请为当前 `mouseHelper.app` 授予辅助功能和输入监控权限；旧 `Mouse Macro` 条目的权限不会自动迁移。仅修改显示名称不能保证解决 macOS 授权问题，本地签名应用重新构建后也可能需要重新添加授权。
+
+界面交互参考：[Logitech Gaming Software 官方手册](https://www.logitech.com/assets/51813/3/lgs-guide.pdf)中的按钮分配与按键事件编辑。

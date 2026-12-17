@@ -1,3 +1,5 @@
+#[cfg(not(target_os = "macos"))]
+use rdev::EventType;
 /// Platform-specific event listening and keyboard simulation.
 ///
 /// On macOS we provide our own CGEvent tap that handles **all** mouse buttons
@@ -5,8 +7,22 @@
 /// with a complete keycode table.  rdev's macOS support is incomplete for both.
 ///
 /// On other platforms we fall back to `rdev::listen` and `rdev::simulate`.
-use rdev::{Button, Event, EventType, Key};
-use std::time::SystemTime;
+use rdev::{Button, Key};
+
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum MouseInput {
+    Button { button: Button, down: bool },
+    Reset,
+}
+
+pub fn button(id: u8) -> Button {
+    match id {
+        0 => Button::Left,
+        1 => Button::Right,
+        2 => Button::Middle,
+        n => Button::Unknown(n),
+    }
+}
 
 // ── macOS implementation ────────────────────────────────────────────────────
 
@@ -47,61 +63,45 @@ mod macos {
         static kCFRunLoopCommonModes: Ref;
     }
     struct Context {
-        callback: Box<dyn FnMut(Event)>,
+        callback: Box<dyn FnMut(MouseInput)>,
         tap: Ref,
+    }
+    unsafe fn mouse_input(kind: u32, event: Ref) -> Option<MouseInput> {
+        if kind == u32::MAX || kind == u32::MAX - 1 {
+            return Some(MouseInput::Reset);
+        }
+        let (button, down) = match kind {
+            1 => (Button::Left, true),
+            2 => (Button::Left, false),
+            3 => (Button::Right, true),
+            4 => (Button::Right, false),
+            25 | 26 if !event.is_null() => {
+                let id = CGEventGetIntegerValueField(event, 3);
+                if !(0..=255).contains(&id) {
+                    return None;
+                }
+                (button(id as u8), kind == 25)
+            }
+            _ => return None,
+        };
+        Some(MouseInput::Button { button, down })
     }
     unsafe extern "C" fn raw_callback(_: Ref, kind: u32, event: Ref, info: *mut c_void) -> Ref {
         // CGEventTap passes a borrowed event; never wrap it as an owned CGEvent.
         let context = &mut *(info as *mut Context);
         let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-            if kind == u32::MAX || kind == u32::MAX - 1 {
-                // A disabled tap may have missed mouse-up events. Cancel every binding.
-                for id in 0..=255 {
-                    (context.callback)(Event {
-                        event_type: EventType::ButtonRelease(button(id)),
-                        time: SystemTime::now(),
-                        name: None,
-                    });
+            if let Some(input) = mouse_input(kind, event) {
+                (context.callback)(input);
+                if matches!(input, MouseInput::Reset) {
+                    // Missed edges can leave either hold or toggle macros running.
+                    CGEventTapEnable(context.tap, true);
                 }
-                CGEventTapEnable(context.tap, true);
-                return;
             }
-            let (button, down) = match kind {
-                1 => (Button::Left, true),
-                2 => (Button::Left, false),
-                3 => (Button::Right, true),
-                4 => (Button::Right, false),
-                25 | 26 if !event.is_null() => {
-                    let id = CGEventGetIntegerValueField(event, 3);
-                    if !(0..=255).contains(&id) {
-                        return;
-                    }
-                    (button(id as u8), kind == 25)
-                }
-                _ => return,
-            };
-            (context.callback)(Event {
-                event_type: if down {
-                    EventType::ButtonPress(button)
-                } else {
-                    EventType::ButtonRelease(button)
-                },
-                time: SystemTime::now(),
-                name: None,
-            });
         }));
         if result.is_err() {
             crate::STOP.store(true, std::sync::atomic::Ordering::Relaxed);
         }
         event
-    }
-    fn button(id: u8) -> Button {
-        match id {
-            0 => Button::Left,
-            1 => Button::Right,
-            2 => Button::Middle,
-            n => Button::Unknown(n),
-        }
     }
     pub fn permissions(request: Option<&str>) -> super::Permissions {
         unsafe {
@@ -124,10 +124,10 @@ mod macos {
         if unsafe { CGPreflightPostEventAccess() } {
             Ok(())
         } else {
-            Err("Accessibility permission is required to post keyboard events. Enable it for Mouse Macro (or your terminal), then restart.".into())
+            Err("Accessibility permission is required to post keyboard events. Enable it for mouseHelper, then restart.".into())
         }
     }
-    pub fn listen<T: FnMut(Event) + 'static>(callback: T) -> Result<(), String> {
+    pub fn listen<T: FnMut(MouseInput) + 'static>(callback: T) -> Result<(), String> {
         let mut context = Box::new(Context {
             callback: Box::new(callback),
             tap: std::ptr::null(),
@@ -145,7 +145,7 @@ mod macos {
                 (&mut *context as *mut Context).cast(),
             );
             if tap.is_null() {
-                return Err("Cannot listen to mouse events. Enable Accessibility and Input Monitoring for Mouse Macro (or your terminal) in System Settings → Privacy & Security, then restart.".into());
+                return Err("Cannot listen to mouse events. Enable Accessibility and Input Monitoring for mouseHelper in System Settings → Privacy & Security, then restart.".into());
             }
             context.tap = tap;
             let source = CFMachPortCreateRunLoopSource(std::ptr::null(), tap, 0);
@@ -331,6 +331,30 @@ mod macos {
     mod tests {
         use super::*;
         #[test]
+        fn disabled_taps_reset_instead_of_sending_fake_releases() {
+            for kind in [u32::MAX, u32::MAX - 1] {
+                assert_eq!(
+                    unsafe { mouse_input(kind, std::ptr::null()) },
+                    Some(MouseInput::Reset)
+                );
+            }
+            assert_eq!(
+                unsafe { mouse_input(1, std::ptr::null()) },
+                Some(MouseInput::Button {
+                    button: Button::Left,
+                    down: true
+                })
+            );
+            assert_eq!(
+                unsafe { mouse_input(2, std::ptr::null()) },
+                Some(MouseInput::Button {
+                    button: Button::Left,
+                    down: false
+                })
+            );
+            assert_eq!(unsafe { mouse_input(25, std::ptr::null()) }, None);
+        }
+        #[test]
         fn keycode_roundtrip() {
             for (key, code) in KEYCODES {
                 assert_eq!(key_from_code(*code), *key);
@@ -348,24 +372,23 @@ mod macos {
 // ── Public entry points ─────────────────────────────────────────────────────
 
 #[cfg(target_os = "macos")]
-pub fn listen<T>(callback: T) -> Result<(), String>
-where
-    T: FnMut(Event) + 'static,
-{
-    macos::listen(callback)
-}
+pub use macos::{check_playback_permission, key_from_code, listen, permissions, simulate_key};
 
 #[cfg(not(target_os = "macos"))]
-pub fn listen<T>(callback: T) -> Result<(), String>
+pub fn listen<T>(mut callback: T) -> Result<(), String>
 where
-    T: FnMut(Event) + 'static,
+    T: FnMut(MouseInput) + 'static,
 {
-    rdev::listen(callback).map_err(|e| format!("{:?}", e))
-}
-
-#[cfg(target_os = "macos")]
-pub fn simulate_key(key: Key, press: bool) -> Result<(), String> {
-    macos::simulate_key(key, press)
+    callback(MouseInput::Reset);
+    let result = rdev::listen(move |event| match event.event_type {
+        EventType::ButtonPress(button) => callback(MouseInput::Button { button, down: true }),
+        EventType::ButtonRelease(button) => callback(MouseInput::Button {
+            button,
+            down: false,
+        }),
+        _ => {}
+    });
+    result.map_err(|e| format!("{:?}", e))
 }
 
 #[cfg(not(target_os = "macos"))]
@@ -378,20 +401,9 @@ pub fn simulate_key(key: Key, press: bool) -> Result<(), String> {
     rdev::simulate(&event_type).map_err(|e| format!("{:?}", e))
 }
 
-#[cfg(target_os = "macos")]
-pub fn key_from_code(code: u16) -> Key {
-    macos::key_from_code(code)
-}
-
+#[cfg(not(target_os = "macos"))]
 pub fn check_playback_permission() -> Result<(), String> {
-    #[cfg(target_os = "macos")]
-    {
-        macos::check_playback_permission()
-    }
-    #[cfg(not(target_os = "macos"))]
-    {
-        Ok(())
-    }
+    Ok(())
 }
 
 #[derive(serde::Serialize)]
@@ -400,17 +412,10 @@ pub struct Permissions {
     pub input_monitoring: bool,
 }
 
-pub fn permissions(request: Option<&str>) -> Permissions {
-    #[cfg(target_os = "macos")]
-    {
-        macos::permissions(request)
-    }
-    #[cfg(not(target_os = "macos"))]
-    {
-        let _ = request;
-        Permissions {
-            keyboard: true,
-            input_monitoring: true,
-        }
+#[cfg(not(target_os = "macos"))]
+pub fn permissions(_: Option<&str>) -> Permissions {
+    Permissions {
+        keyboard: true,
+        input_monitoring: true,
     }
 }
