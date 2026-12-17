@@ -79,13 +79,12 @@ fn run() -> Result<(), String> {
             "{}",
             serde_json::to_string(&platform::permissions(request)).map_err(|e| e.to_string())?
         ),
-        Command::Play(path) => play(Config::load(&path)?)?,
+        Command::Play(path) => play(Config::load_bindings(&path)?)?,
     }
     Ok(())
 }
 
-fn play(config: Config) -> Result<(), String> {
-    let bindings = config.resolve()?;
+fn play(bindings: Vec<config::ResolvedBinding>) -> Result<(), String> {
     if bindings.is_empty() {
         return Err("No bindings configured".into());
     }

@@ -15,6 +15,15 @@ pub enum MouseInput {
     Reset,
 }
 
+pub fn button(id: u8) -> Button {
+    match id {
+        0 => Button::Left,
+        1 => Button::Right,
+        2 => Button::Middle,
+        n => Button::Unknown(n),
+    }
+}
+
 // ── macOS implementation ────────────────────────────────────────────────────
 
 #[cfg(target_os = "macos")]
@@ -93,14 +102,6 @@ mod macos {
             crate::STOP.store(true, std::sync::atomic::Ordering::Relaxed);
         }
         event
-    }
-    fn button(id: u8) -> Button {
-        match id {
-            0 => Button::Left,
-            1 => Button::Right,
-            2 => Button::Middle,
-            n => Button::Unknown(n),
-        }
     }
     pub fn permissions(request: Option<&str>) -> super::Permissions {
         unsafe {
@@ -371,12 +372,7 @@ mod macos {
 // ── Public entry points ─────────────────────────────────────────────────────
 
 #[cfg(target_os = "macos")]
-pub fn listen<T>(callback: T) -> Result<(), String>
-where
-    T: FnMut(MouseInput) + 'static,
-{
-    macos::listen(callback)
-}
+pub use macos::{check_playback_permission, key_from_code, listen, permissions, simulate_key};
 
 #[cfg(not(target_os = "macos"))]
 pub fn listen<T>(mut callback: T) -> Result<(), String>
@@ -395,11 +391,6 @@ where
     result.map_err(|e| format!("{:?}", e))
 }
 
-#[cfg(target_os = "macos")]
-pub fn simulate_key(key: Key, press: bool) -> Result<(), String> {
-    macos::simulate_key(key, press)
-}
-
 #[cfg(not(target_os = "macos"))]
 pub fn simulate_key(key: Key, press: bool) -> Result<(), String> {
     let event_type = if press {
@@ -410,20 +401,9 @@ pub fn simulate_key(key: Key, press: bool) -> Result<(), String> {
     rdev::simulate(&event_type).map_err(|e| format!("{:?}", e))
 }
 
-#[cfg(target_os = "macos")]
-pub fn key_from_code(code: u16) -> Key {
-    macos::key_from_code(code)
-}
-
+#[cfg(not(target_os = "macos"))]
 pub fn check_playback_permission() -> Result<(), String> {
-    #[cfg(target_os = "macos")]
-    {
-        macos::check_playback_permission()
-    }
-    #[cfg(not(target_os = "macos"))]
-    {
-        Ok(())
-    }
+    Ok(())
 }
 
 #[derive(serde::Serialize)]
@@ -432,17 +412,10 @@ pub struct Permissions {
     pub input_monitoring: bool,
 }
 
-pub fn permissions(request: Option<&str>) -> Permissions {
-    #[cfg(target_os = "macos")]
-    {
-        macos::permissions(request)
-    }
-    #[cfg(not(target_os = "macos"))]
-    {
-        let _ = request;
-        Permissions {
-            keyboard: true,
-            input_monitoring: true,
-        }
+#[cfg(not(target_os = "macos"))]
+pub fn permissions(_: Option<&str>) -> Permissions {
+    Permissions {
+        keyboard: true,
+        input_monitoring: true,
     }
 }

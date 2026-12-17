@@ -6,59 +6,43 @@ pub fn key_from_str(s: &str) -> Option<Key> {
     if let Some(code) = lower.strip_prefix("keycode:") {
         return code.parse::<u16>().ok().map(crate::platform::key_from_code);
     }
-    let lower = lower.as_str();
-
-    if lower.len() == 1 {
-        let ch = lower.chars().next().unwrap();
-        if ch.is_ascii_alphabetic() {
-            return match ch {
-                'a' => Some(Key::KeyA),
-                'b' => Some(Key::KeyB),
-                'c' => Some(Key::KeyC),
-                'd' => Some(Key::KeyD),
-                'e' => Some(Key::KeyE),
-                'f' => Some(Key::KeyF),
-                'g' => Some(Key::KeyG),
-                'h' => Some(Key::KeyH),
-                'i' => Some(Key::KeyI),
-                'j' => Some(Key::KeyJ),
-                'k' => Some(Key::KeyK),
-                'l' => Some(Key::KeyL),
-                'm' => Some(Key::KeyM),
-                'n' => Some(Key::KeyN),
-                'o' => Some(Key::KeyO),
-                'p' => Some(Key::KeyP),
-                'q' => Some(Key::KeyQ),
-                'r' => Some(Key::KeyR),
-                's' => Some(Key::KeyS),
-                't' => Some(Key::KeyT),
-                'u' => Some(Key::KeyU),
-                'v' => Some(Key::KeyV),
-                'w' => Some(Key::KeyW),
-                'x' => Some(Key::KeyX),
-                'y' => Some(Key::KeyY),
-                'z' => Some(Key::KeyZ),
-                _ => None,
-            };
-        }
-        if ch.is_ascii_digit() {
-            return match ch {
-                '0' => Some(Key::Num0),
-                '1' => Some(Key::Num1),
-                '2' => Some(Key::Num2),
-                '3' => Some(Key::Num3),
-                '4' => Some(Key::Num4),
-                '5' => Some(Key::Num5),
-                '6' => Some(Key::Num6),
-                '7' => Some(Key::Num7),
-                '8' => Some(Key::Num8),
-                '9' => Some(Key::Num9),
-                _ => None,
-            };
-        }
-    }
-
-    match lower {
+    match lower.as_str() {
+        "a" => Some(Key::KeyA),
+        "b" => Some(Key::KeyB),
+        "c" => Some(Key::KeyC),
+        "d" => Some(Key::KeyD),
+        "e" => Some(Key::KeyE),
+        "f" => Some(Key::KeyF),
+        "g" => Some(Key::KeyG),
+        "h" => Some(Key::KeyH),
+        "i" => Some(Key::KeyI),
+        "j" => Some(Key::KeyJ),
+        "k" => Some(Key::KeyK),
+        "l" => Some(Key::KeyL),
+        "m" => Some(Key::KeyM),
+        "n" => Some(Key::KeyN),
+        "o" => Some(Key::KeyO),
+        "p" => Some(Key::KeyP),
+        "q" => Some(Key::KeyQ),
+        "r" => Some(Key::KeyR),
+        "s" => Some(Key::KeyS),
+        "t" => Some(Key::KeyT),
+        "u" => Some(Key::KeyU),
+        "v" => Some(Key::KeyV),
+        "w" => Some(Key::KeyW),
+        "x" => Some(Key::KeyX),
+        "y" => Some(Key::KeyY),
+        "z" => Some(Key::KeyZ),
+        "0" => Some(Key::Num0),
+        "1" => Some(Key::Num1),
+        "2" => Some(Key::Num2),
+        "3" => Some(Key::Num3),
+        "4" => Some(Key::Num4),
+        "5" => Some(Key::Num5),
+        "6" => Some(Key::Num6),
+        "7" => Some(Key::Num7),
+        "8" => Some(Key::Num8),
+        "9" => Some(Key::Num9),
         "return" | "enter" => Some(Key::Return),
         "space" => Some(Key::Space),
         "tab" => Some(Key::Tab),

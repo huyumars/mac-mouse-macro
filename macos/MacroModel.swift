@@ -11,17 +11,6 @@ struct MacroStep: Identifiable, Codable {
     var delayMS: Int? = nil
     var waitMS: Int? = nil
     enum CodingKeys: String, CodingKey { case key, action; case pressMS = "press_ms", delayMS = "delay_ms", waitMS = "wait_ms" }
-    init(key: String, action: String? = nil, pressMS: Int? = nil, delayMS: Int? = nil, waitMS: Int? = nil) {
-        self.key = key; self.action = action; self.pressMS = pressMS; self.delayMS = delayMS; self.waitMS = waitMS
-    }
-    init(from decoder: Decoder) throws {
-        let c = try decoder.container(keyedBy: CodingKeys.self)
-        key = try c.decode(String.self, forKey: .key)
-        action = try c.decodeIfPresent(String.self, forKey: .action)
-        pressMS = try c.decodeIfPresent(Int.self, forKey: .pressMS)
-        delayMS = try c.decodeIfPresent(Int.self, forKey: .delayMS)
-        waitMS = try c.decodeIfPresent(Int.self, forKey: .waitMS)
-    }
     func encode(to encoder: Encoder) throws {
         var c = encoder.container(keyedBy: CodingKeys.self)
         try c.encode(key, forKey: .key)
@@ -38,15 +27,6 @@ struct MacroRepeatKey: Identifiable, Codable {
     var intervalMS: Int
     var pressMS: Int? = nil
     enum CodingKeys: String, CodingKey { case key; case intervalMS = "interval_ms", pressMS = "press_ms" }
-    init(key: String, intervalMS: Int, pressMS: Int? = nil) {
-        self.key = key; self.intervalMS = intervalMS; self.pressMS = pressMS
-    }
-    init(from decoder: Decoder) throws {
-        let c = try decoder.container(keyedBy: CodingKeys.self)
-        key = try c.decode(String.self, forKey: .key)
-        intervalMS = try c.decode(Int.self, forKey: .intervalMS)
-        pressMS = try c.decodeIfPresent(Int.self, forKey: .pressMS)
-    }
 }
 enum MacroExecutionMode: String, Codable, CaseIterable {
     case hold, toggle
@@ -90,13 +70,14 @@ struct MacroDocument: Codable {
     enum CodingKeys: String, CodingKey { case bindings; case intervalMS = "interval_ms", pressDurationMS = "press_duration_ms" }
 }
 enum ButtonNames {
-    static let standard = ["Left", "Right", "Middle", "3", "4"]
     static func canonical(_ raw: String) -> String {
-        switch raw.trimmingCharacters(in: .whitespaces).lowercased() {
+        let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        let normalized = UInt8(trimmed).map(String.init) ?? trimmed
+        switch normalized.lowercased() {
         case "left", "0": return "Left"
         case "right", "1": return "Right"
         case "middle", "2": return "Middle"
-        default: return raw
+        default: return normalized
         }
     }
     static func title(_ raw: String) -> String {
@@ -191,8 +172,7 @@ final class MacroStore: ObservableObject {
         self.configURL = configURL; self.engineURL = engineURL
     }
     var selected: MacroBinding? { document.bindings.first { $0.id == selectedID } }
-    var isCapturing: Bool { recording || detecting }
-    var controlsLocked: Bool { isCapturing || stopping }
+    var controlsLocked: Bool { recording || detecting || stopping }
     var totalDuration: Int {
         guard let macro = selected else { return 0 }
         return macro.keys.reduce(0) { $0 + ($1.action == nil ? ($1.pressMS ?? macro.pressDurationMS ?? document.pressDurationMS) + ($1.delayMS ?? macro.intervalMS ?? document.intervalMS) : ($1.waitMS ?? 0)) }
@@ -244,8 +224,11 @@ final class MacroStore: ObservableObject {
         edit { macro in if let i = macro.repeatKeys.firstIndex(where: { $0.id == id }) { body(&macro.repeatKeys[i]) } }
     }
     func removeRepeatKey(_ id: UUID) { edit { $0.repeatKeys.removeAll { $0.id == id } } }
+    private func checkSize(_ data: Data) throws {
+        guard data.count <= 4 * 1024 * 1024 else { throw failure("宏内容超过 4 MiB，请减少按键事件。") }
+    }
     func backend(_ arguments: [String], input: Data? = nil) throws -> Data {
-        if let input = input, input.count > 4 * 1024 * 1024 { throw failure("宏内容过长，请减少按键事件。") }
+        if let input = input { try checkSize(input) }
         // Files avoid pipe deadlocks when a large recording is being converted.
         let dir = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
@@ -294,7 +277,10 @@ final class MacroStore: ObservableObject {
         guard loaded else { error = "设置尚未成功读取，请重新加载后再试。"; return false }
         if let empty = document.bindings.first(where: { $0.keys.isEmpty && $0.repeatKeys.isEmpty }) { selectedID = empty.id; error = "“\(empty.title)”还没有按键，请录制或添加循环按键。"; return false }
         do {
-            let text = String(decoding: try backend(["--ui-encode"], input: JSONEncoder().encode(document)), as: UTF8.self)
+            let encoded = try backend(["--ui-encode"], input: JSONEncoder().encode(document))
+            // Pretty-printed TOML can exceed the input limit even when JSON fits.
+            try checkSize(encoded)
+            let text = String(decoding: encoded, as: UTF8.self)
             let current = FileManager.default.fileExists(atPath: configURL.path) ? try String(contentsOf: configURL, encoding: .utf8) : nil
             guard current == loadedText else { throw failure("设置已被其他程序修改。当前编辑仍保留，请重新加载最新设置后再编辑。") }
             try FileManager.default.createDirectory(at: configURL.deletingLastPathComponent(), withIntermediateDirectories: true)
@@ -360,10 +346,7 @@ final class MacroStore: ObservableObject {
                 self.process = nil; self.control = nil; self.running = false; self.stopping = false
                 if ended.terminationStatus != 0 && !wasStopping {
                     let diagnostic = String(decoding: data, as: UTF8.self)
-                    if diagnostic.contains("required to post keyboard events") {
-                        self.showPermissions = true
-                        self.requestPermission("keyboard")
-                    } else if diagnostic.contains("Cannot listen") {
+                    if diagnostic.contains("Cannot listen") {
                         self.showPermissions = true
                         self.requestPermission("input")
                     } else if diagnostic.contains("Accessibility") {
@@ -410,7 +393,7 @@ final class MacroStore: ObservableObject {
         recording = true; message = "正在录制 · 在此窗口按下键盘，点击结束录制完成。"
         monitor = NSEvent.addLocalMonitorForEvents(matching: [.keyDown, .keyUp, .flagsChanged]) { [weak self] event in
             guard let self = self else { return event }
-            if event.isARepeat { return nil }
+            if event.type == .keyDown && event.isARepeat { return nil }
             if event.type != .flagsChanged {
                 for (code, pressed) in RecordingModifiers.reconcile(event.modifierFlags, held: self.held) {
                     self.record(code, down: pressed, timestamp: event.timestamp)
@@ -430,7 +413,8 @@ final class MacroStore: ObservableObject {
     }
     private func record(_ code: UInt16, down: Bool, timestamp: TimeInterval) {
         guard recording, down != held.contains(code) else { return }
-        if recordingCount >= 10000 { finishCapture(); return }
+        // Reserve one release for each held key, including a new press.
+        if down && recordingCount + held.count + 2 > 10000 { finishCapture(); return }
         let delay = useActualRecordingTime
             ? (lastTime == 0 ? 0 : max(0, min(600000, Int((timestamp - lastTime) * 1000))))
             : recordingTiming.delay(code: code, down: down, interval: recordingIntervalMS, press: recordingPressMS)

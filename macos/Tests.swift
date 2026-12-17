@@ -5,6 +5,9 @@ import Darwin
 struct ModelTests {
     static func main() throws {
         _ = NSApplication.shared
+        precondition(ButtonNames.canonical(" 00 ") == "Left")
+        precondition(ButtonNames.canonical("+1") == "Right")
+        precondition(ButtonNames.canonical("003") == "3")
         var timing = RecordingTiming()
         precondition(timing.delay(code: 0, down: true, interval: 50, press: 30) == 0)
         precondition(timing.delay(code: 0, down: false, interval: 50, press: 30) == 30)
@@ -36,6 +39,16 @@ struct ModelTests {
         precondition(fresh.save())
         fresh.load()
         precondition(fresh.document.bindings.isEmpty)
+        // JSON fits the helper's input limit, but expanded TOML cannot be reopened.
+        let original = try Data(contentsOf: freshPath)
+        fresh.addMacro()
+        let pair = [MacroStep(key: "a", action: "down"), MacroStep(key: "a", action: "up")]
+        fresh.edit { $0.keys = Array(repeating: pair, count: 40_000).flatMap { $0 } }
+        let json = try JSONEncoder().encode(fresh.document)
+        precondition(json.count < 4 * 1024 * 1024)
+        precondition(!fresh.save() && fresh.dirty && fresh.error?.contains("4 MiB") == true)
+        let afterOversize = try Data(contentsOf: freshPath)
+        precondition(afterOversize == original)
         // Unsupported formats must fail without changing the file.
         for unsupported in ["mouse_button='Left'\nkeys=['a']", "[[bindings]]\nmouse_button='Left'\nkeys=['a']"] {
             let unsupportedPath = dir.appendingPathComponent("unsupported.toml")

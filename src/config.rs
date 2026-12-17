@@ -3,7 +3,7 @@ use rdev::{Button, Key};
 use serde::{Deserialize, Serialize};
 use std::{fs, path::Path};
 
-#[derive(Debug, Deserialize, Serialize, Clone)]
+#[derive(Debug, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 pub struct Binding {
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -27,7 +27,7 @@ pub enum ExecutionMode {
     Toggle,
 }
 
-#[derive(Debug, Deserialize, Serialize, Clone)]
+#[derive(Debug, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 pub struct RepeatKey {
     pub key: String,
@@ -36,7 +36,7 @@ pub struct RepeatKey {
     pub press_ms: Option<u64>,
 }
 
-#[derive(Debug, Deserialize, Serialize, Clone)]
+#[derive(Debug, Deserialize, Serialize)]
 #[serde(untagged, deny_unknown_fields)]
 pub enum KeyConfig {
     Recorded {
@@ -58,13 +58,13 @@ pub enum KeyAction {
     Up,
 }
 
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, Copy)]
 pub enum Action {
     Wait(u64),
     Key(Key, bool),
 }
 
-#[derive(Debug, Clone)]
+#[derive(Debug)]
 pub struct ResolvedBinding {
     pub button: Button,
     pub mode: ExecutionMode,
@@ -72,14 +72,14 @@ pub struct ResolvedBinding {
     pub repeats: Vec<ResolvedRepeat>,
 }
 
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, Copy)]
 pub struct ResolvedRepeat {
     pub key: Key,
     pub interval_ms: u64,
     pub press_ms: u64,
 }
 
-#[derive(Debug, Deserialize, Serialize, Clone)]
+#[derive(Debug, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 pub struct Config {
     #[serde(default = "default_interval")]
@@ -95,23 +95,25 @@ fn default_press() -> u64 {
     30
 }
 
-pub fn parse_button(raw: &str) -> Result<Button, String> {
+fn parse_button(raw: &str) -> Result<Button, String> {
     match raw.trim().to_lowercase().as_str() {
-        "left" | "0" => Ok(Button::Left),
-        "right" | "1" => Ok(Button::Right),
-        "middle" | "2" => Ok(Button::Middle),
+        "left" => Ok(Button::Left),
+        "right" => Ok(Button::Right),
+        "middle" => Ok(Button::Middle),
         n => n
             .parse::<u8>()
-            .map(Button::Unknown)
+            .map(crate::platform::button)
             .map_err(|_| format!("Invalid mouse button: {raw}")),
     }
 }
 
 impl Config {
-    pub fn load(path: &Path) -> Result<Self, String> {
+    pub fn load_bindings(path: &Path) -> Result<Vec<ResolvedBinding>, String> {
         let text =
             fs::read_to_string(path).map_err(|e| format!("Cannot read {}: {e}", path.display()))?;
-        Self::parse(&text)
+        toml::from_str::<Self>(&text)
+            .map_err(|e| e.to_string())?
+            .resolve()
     }
     pub fn parse(text: &str) -> Result<Self, String> {
         let config: Self = toml::from_str(text).map_err(|e| e.to_string())?;
@@ -165,10 +167,6 @@ impl Config {
             }
             let mut actions = Vec::new();
             let mut held = Vec::new();
-            let recorded = binding
-                .keys
-                .iter()
-                .any(|k| matches!(k, KeyConfig::Recorded { .. }));
             for step in &binding.keys {
                 let (name, down, up) = match step {
                     KeyConfig::Recorded {
@@ -218,10 +216,12 @@ impl Config {
             if !held.is_empty() {
                 return Err("Recording contains keys without a release".into());
             }
-            // Yield between cycles even when all configured timings are zero.
-            if recorded {
-                actions.push(Action::Wait(gap.max(1)));
-            } else if !actions.is_empty() && gap == 0 {
+            // A manual tap already includes its trailing delay.
+            if matches!(binding.keys.last(), Some(KeyConfig::Recorded { .. })) {
+                actions.push(Action::Wait(gap));
+            }
+            // Explicit step overrides can zero out even a nonzero default gap.
+            if !actions.is_empty() && !actions.iter().any(|a| matches!(a, Action::Wait(1..))) {
                 actions.push(Action::Wait(1));
             }
             result.push(ResolvedBinding {
@@ -355,16 +355,39 @@ mod tests {
     }
 
     #[test]
+    fn numeric_button_aliases_match_physical_buttons() {
+        for (raw, button) in [
+            (" 00 ", Button::Left),
+            ("+1", Button::Right),
+            ("02", Button::Middle),
+            ("003", Button::Unknown(3)),
+        ] {
+            assert_eq!(parse_button(raw), Ok(button));
+        }
+        let duplicate = "[[bindings]]\nmouse_button='00'\nkeys=[{key='a'}]\n[[bindings]]\nmouse_button='Left'\nkeys=[{key='b'}]";
+        assert!(Config::parse(duplicate)
+            .unwrap_err()
+            .contains("Duplicate mouse"));
+    }
+
+    #[test]
+    fn mixed_sequence_uses_the_last_taps_delay_once() {
+        let text = "[[bindings]]\nmouse_button='Left'\nkeys=[{key='a',action='down',wait_ms=0},{key='a',action='up',wait_ms=30},{key='b',delay_ms=17}]";
+        let bindings = Config::parse(text).unwrap().resolve().unwrap();
+        assert!(matches!(bindings[0].actions.last(), Some(Action::Wait(17))));
+    }
+
+    #[test]
     fn missing_and_invalid_files_never_fall_back_or_overwrite() {
         let invalid = std::env::temp_dir().join(format!(
             "mousehelper-invalid-config-test-{}.toml",
             std::process::id()
         ));
         fs::write(&invalid, "broken = [").unwrap();
-        assert!(Config::load(&invalid).is_err());
+        assert!(Config::load_bindings(&invalid).is_err());
         assert_eq!(fs::read_to_string(&invalid).unwrap(), "broken = [");
         fs::remove_file(&invalid).unwrap();
-        assert!(Config::load(&invalid).is_err());
+        assert!(Config::load_bindings(&invalid).is_err());
         assert!(!invalid.exists());
     }
 

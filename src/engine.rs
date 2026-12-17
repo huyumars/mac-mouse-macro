@@ -63,29 +63,30 @@ impl Engine {
         now: Instant,
         emit: &mut impl FnMut(Key, bool) -> Result<(), String>,
     ) -> Result<(), String> {
-        for i in 0..self.playbacks.len() {
-            if self.playbacks[i].binding.button != button {
-                continue;
-            }
-            let p = &mut self.playbacks[i];
-            let pressed = down && !p.button_down;
-            p.button_down = down;
-            let active = match p.binding.mode {
-                ExecutionMode::Hold => down,
-                ExecutionMode::Toggle if pressed => !p.active,
-                ExecutionMode::Toggle => p.active,
-            };
-            if active && !p.active {
-                self.playbacks[i].active = true;
-                self.playbacks[i].cursor = 0;
-                self.playbacks[i].due = now;
-                for repeat in &mut self.playbacks[i].repeats {
-                    repeat.next_press = now;
-                }
-            } else if !active {
-                self.playbacks[i].active = false;
-                self.release(i, emit)?;
-            }
+        let Some(i) = self
+            .playbacks
+            .iter()
+            .position(|p| p.binding.button == button)
+        else {
+            return Ok(());
+        };
+        let p = &mut self.playbacks[i];
+        if p.button_down == down {
+            return Ok(());
+        }
+        p.button_down = down;
+        p.active = match p.binding.mode {
+            ExecutionMode::Hold => down,
+            ExecutionMode::Toggle if down => !p.active,
+            ExecutionMode::Toggle => return Ok(()),
+        };
+        if !p.active {
+            return self.release(i, emit);
+        }
+        p.cursor = 0;
+        p.due = now;
+        for repeat in &mut p.repeats {
+            repeat.next_press = now;
         }
         Ok(())
     }
@@ -186,7 +187,7 @@ impl Engine {
                 if p.cursor == p.binding.actions.len() {
                     p.cursor = 0;
                 }
-                let action = p.binding.actions[p.cursor].clone();
+                let action = p.binding.actions[p.cursor];
                 p.cursor += 1;
                 match action {
                     Action::Wait(ms) => {
@@ -201,7 +202,7 @@ impl Engine {
                 continue;
             }
             for j in 0..self.playbacks[i].repeats.len() {
-                let repeat = self.playbacks[i].binding.repeats[j].clone();
+                let repeat = self.playbacks[i].binding.repeats[j];
                 if self.playbacks[i].repeats[j].held
                     && self.playbacks[i].repeats[j].release_due <= now
                 {
@@ -243,6 +244,25 @@ mod tests {
             repeats: vec![],
         }
     }
+    #[test]
+    fn zero_duration_overrides_yield_between_cycles() {
+        let config = crate::config::Config::parse(
+            "[[bindings]]\nmouse_button='Left'\nkeys=[{key='a',press_ms=0,delay_ms=0}]",
+        )
+        .unwrap();
+        let now = Instant::now();
+        let mut engine = Engine::new(config.resolve().unwrap(), now);
+        let mut events = vec![];
+        let mut emit = |key, down| {
+            events.push((key, down));
+            Ok(())
+        };
+        engine.button(Button::Left, true, now, &mut emit).unwrap();
+        engine.tick(now, &mut emit).unwrap();
+        engine.tick(now, &mut emit).unwrap();
+        assert_eq!(events, [(Key::KeyA, true), (Key::KeyA, false)]);
+    }
+
     #[test]
     fn release_and_repress_cancels_old_cycle() {
         let now = Instant::now();
