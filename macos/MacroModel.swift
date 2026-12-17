@@ -48,25 +48,35 @@ struct MacroRepeatKey: Identifiable, Codable {
         pressMS = try c.decodeIfPresent(Int.self, forKey: .pressMS)
     }
 }
+enum MacroExecutionMode: String, Codable, CaseIterable {
+    case hold, toggle
+    var title: String { self == .hold ? "按住执行" : "按下切换" }
+    var detail: String {
+        self == .hold ? "按住鼠标按钮时执行，松开立即停止。" : "按一下开始，再按一下停止；松开按钮后继续执行。"
+    }
+}
 struct MacroBinding: Identifiable, Codable {
     var id = UUID()
     var name: String? = nil
     var mouseButton: String
+    var mode: MacroExecutionMode = .hold
     var keys: [MacroStep]
     var repeatKeys: [MacroRepeatKey] = []
     var intervalMS: Int? = nil
     var pressDurationMS: Int? = nil
-    enum CodingKeys: String, CodingKey { case name, keys; case repeatKeys = "repeat_keys", mouseButton = "mouse_button", intervalMS = "interval_ms", pressDurationMS = "press_duration_ms" }
+    enum CodingKeys: String, CodingKey { case name, keys, mode; case repeatKeys = "repeat_keys", mouseButton = "mouse_button", intervalMS = "interval_ms", pressDurationMS = "press_duration_ms" }
     var title: String { name?.isEmpty == false ? name! : "\(ButtonNames.title(mouseButton))宏" }
     // UUIDs are view identity only and never enter the stored configuration.
-    init(name: String?, mouseButton: String, keys: [MacroStep], intervalMS: Int? = nil, pressDurationMS: Int? = nil, repeatKeys: [MacroRepeatKey] = []) {
+    init(name: String?, mouseButton: String, keys: [MacroStep], intervalMS: Int? = nil, pressDurationMS: Int? = nil, repeatKeys: [MacroRepeatKey] = [], mode: MacroExecutionMode = .hold) {
         self.name = name; self.mouseButton = mouseButton; self.keys = keys; self.intervalMS = intervalMS; self.pressDurationMS = pressDurationMS
         self.repeatKeys = repeatKeys
+        self.mode = mode
     }
     init(from decoder: Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
         name = try c.decodeIfPresent(String.self, forKey: .name)
         mouseButton = ButtonNames.canonical(try c.decode(String.self, forKey: .mouseButton))
+        mode = try c.decodeIfPresent(MacroExecutionMode.self, forKey: .mode) ?? .hold
         keys = try c.decodeIfPresent([MacroStep].self, forKey: .keys) ?? []
         repeatKeys = try c.decodeIfPresent([MacroRepeatKey].self, forKey: .repeatKeys) ?? []
         intervalMS = try c.decodeIfPresent(Int.self, forKey: .intervalMS)
@@ -368,7 +378,7 @@ final class MacroStore: ObservableObject {
                 completions.forEach { $0() }
             }
         }
-        do { try p.run(); process = p; running = true; message = "正在启用鼠标绑定；按住对应按钮循环播放。" } catch { control = nil; self.error = error.localizedDescription }
+        do { try p.run(); process = p; running = true; message = "已启用鼠标绑定；按各宏的执行方式开始或停止。" } catch { control = nil; self.error = error.localizedDescription }
     }
     func stopPlayback(completion: (() -> Void)? = nil) {
         guard let p = process else { completion?(); return }

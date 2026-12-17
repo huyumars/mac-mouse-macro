@@ -10,11 +10,21 @@ pub struct Binding {
     pub name: Option<String>,
     pub mouse_button: String,
     #[serde(default)]
+    pub mode: ExecutionMode,
+    #[serde(default)]
     pub keys: Vec<KeyConfig>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub repeat_keys: Vec<RepeatKey>,
     pub interval_ms: Option<u64>,
     pub press_duration_ms: Option<u64>,
+}
+
+#[derive(Debug, Default, Deserialize, Serialize, Clone, Copy, PartialEq, Eq)]
+#[serde(rename_all = "lowercase")]
+pub enum ExecutionMode {
+    #[default]
+    Hold,
+    Toggle,
 }
 
 #[derive(Debug, Deserialize, Serialize, Clone)]
@@ -57,6 +67,7 @@ pub enum Action {
 #[derive(Debug, Clone)]
 pub struct ResolvedBinding {
     pub button: Button,
+    pub mode: ExecutionMode,
     pub actions: Vec<Action>,
     pub repeats: Vec<ResolvedRepeat>,
 }
@@ -215,6 +226,7 @@ impl Config {
             }
             result.push(ResolvedBinding {
                 button,
+                mode: binding.mode,
                 actions,
                 repeats,
             });
@@ -233,6 +245,8 @@ mod tests {
         let config = Config::parse(text).unwrap();
         let resolved = config.resolve().unwrap();
         assert_eq!(resolved[0].button, Button::Left);
+        assert_eq!(config.bindings[0].mode, ExecutionMode::Hold);
+        assert_eq!(resolved[0].mode, ExecutionMode::Hold);
         assert!(matches!(resolved[0].actions[1], Action::Wait(7)));
         assert!(matches!(resolved[0].actions[3], Action::Wait(12)));
         assert!(resolved[0].repeats.is_empty());
@@ -248,6 +262,34 @@ mod tests {
             decoded.resolve().unwrap()[0].actions[1],
             Action::Wait(7)
         ));
+    }
+
+    #[test]
+    fn execution_modes_round_trip_and_reject_unknown_values() {
+        for (name, mode) in [
+            ("hold", ExecutionMode::Hold),
+            ("toggle", ExecutionMode::Toggle),
+        ] {
+            let text = format!("[[bindings]]\nmouse_button='3'\nmode='{name}'\nkeys=[{{key='a'}}]");
+            let config = Config::parse(&text).unwrap();
+            assert_eq!(config.resolve().unwrap()[0].mode, mode);
+            let encoded = toml::to_string(&config).unwrap();
+            assert_eq!(Config::parse(&encoded).unwrap().bindings[0].mode, mode);
+            let json = serde_json::to_value(&config).unwrap();
+            assert_eq!(json["bindings"][0]["mode"], name);
+            assert_eq!(
+                serde_json::from_value::<Config>(json).unwrap().bindings[0].mode,
+                mode
+            );
+        }
+        for mode in ["'repeat'", "'Toggle'", "''", "42", "true"] {
+            let text = format!("[[bindings]]\nmouse_button='3'\nmode={mode}\nkeys=[{{key='a'}}]");
+            assert!(Config::parse(&text).is_err(), "{text}");
+        }
+        assert!(serde_json::from_str::<Config>(
+            r#"{"bindings":[{"mouse_button":"3","mode":null,"keys":[{"key":"a"}]}]}"#
+        )
+        .is_err());
     }
 
     #[test]

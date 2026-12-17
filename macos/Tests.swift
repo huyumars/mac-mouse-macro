@@ -66,10 +66,12 @@ struct ModelTests {
         precondition(store.document.bindings[0].keys[1].pressMS == 42)
         precondition(store.document.bindings[1].pressDurationMS == 14)
         precondition(store.document.intervalMS == 79)
-        store.edit { $0.name = "连招 \"A\"\n测试" }
+        precondition(store.document.bindings.allSatisfy { $0.mode == .hold })
+        store.edit { $0.name = "连招 \"A\"\n测试"; $0.mode = .toggle }
         precondition(store.save())
         store.load()
         precondition(store.selected?.name == "连招 \"A\"\n测试")
+        precondition(store.selected?.mode == .toggle && store.document.bindings[1].mode == .hold)
         precondition(store.selected?.keys[0].pressMS == nil)
         precondition(store.selected?.keys[1].delayMS == 91)
         store.assign("Right")
@@ -77,6 +79,7 @@ struct ModelTests {
         store.error = nil
         store.addMacro()
         precondition(store.selected?.mouseButton == "3")
+        precondition(store.selected?.mode == .hold)
         precondition(!store.save()) // Empty drafts cannot overwrite saved macros.
         store.error = nil
         store.edit { macro in
@@ -109,6 +112,7 @@ struct ModelTests {
         // Independent repeats work without a sequence and survive the Rust/TOML bridge.
         store.error = nil; store.load(); store.addMacro()
         store.addRepeatKey(); store.addRepeatKey()
+        store.edit { $0.mode = .toggle }
         precondition(store.selected!.keys.isEmpty)
         precondition(store.selected!.repeatKeys.map { $0.key } == ["r", "t"])
         precondition(store.selected!.repeatKeys.map { $0.intervalMS } == [4000, 10000])
@@ -117,6 +121,7 @@ struct ModelTests {
         store.load()
         let repeats = store.document.bindings.last!
         precondition(repeats.keys.isEmpty && repeats.repeatKeys.count == 2)
+        precondition(repeats.mode == .toggle)
         precondition(repeats.repeatKeys[0].pressMS == 45 && repeats.repeatKeys[1].intervalMS == 10000)
         store.choose(repeats.id)
         let repeatGood = try String(contentsOf: path, encoding: .utf8)

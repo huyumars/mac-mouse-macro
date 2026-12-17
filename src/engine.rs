@@ -1,10 +1,11 @@
-use crate::config::{Action, ResolvedBinding};
+use crate::config::{Action, ExecutionMode, ResolvedBinding};
 use rdev::{Button, Key};
 use std::time::{Duration, Instant};
 
 struct Playback {
     binding: ResolvedBinding,
     active: bool,
+    button_down: bool,
     cursor: usize,
     due: Instant,
     held: Vec<Key>,
@@ -23,7 +24,7 @@ enum KeySource {
     Repeat(usize),
 }
 
-/// One scheduler owns all playback state. No detached worker can survive a release.
+/// One scheduler owns all playback state, so stopping a binding cancels every task.
 pub struct Engine {
     playbacks: Vec<Playback>,
 }
@@ -45,6 +46,7 @@ impl Engine {
                     Playback {
                         binding,
                         active: false,
+                        button_down: false,
                         cursor: 0,
                         due: now,
                         held: vec![],
@@ -65,14 +67,22 @@ impl Engine {
             if self.playbacks[i].binding.button != button {
                 continue;
             }
-            if down && !self.playbacks[i].active {
+            let p = &mut self.playbacks[i];
+            let pressed = down && !p.button_down;
+            p.button_down = down;
+            let active = match p.binding.mode {
+                ExecutionMode::Hold => down,
+                ExecutionMode::Toggle if pressed => !p.active,
+                ExecutionMode::Toggle => p.active,
+            };
+            if active && !p.active {
                 self.playbacks[i].active = true;
                 self.playbacks[i].cursor = 0;
                 self.playbacks[i].due = now;
                 for repeat in &mut self.playbacks[i].repeats {
                     repeat.next_press = now;
                 }
-            } else if !down {
+            } else if !active {
                 self.playbacks[i].active = false;
                 self.release(i, emit)?;
             }
@@ -154,6 +164,7 @@ impl Engine {
         let mut first_error = None;
         for i in 0..self.playbacks.len() {
             self.playbacks[i].active = false;
+            self.playbacks[i].button_down = false;
             if let Err(e) = self.release(i, emit) {
                 first_error.get_or_insert(e);
             }
@@ -222,6 +233,7 @@ mod tests {
     fn binding(button: Button) -> ResolvedBinding {
         ResolvedBinding {
             button,
+            mode: ExecutionMode::Hold,
             actions: vec![
                 Action::Key(Key::KeyA, true),
                 Action::Wait(500),
@@ -272,9 +284,86 @@ mod tests {
         e.button(Button::Right, false, now, &mut out).unwrap();
         assert_eq!(events, vec![(Key::KeyA, true), (Key::KeyA, false)]);
     }
+    #[test]
+    fn toggle_uses_press_edges_and_keeps_running_after_release() {
+        let start = Instant::now();
+        let mut binding = binding(Button::Left);
+        binding.mode = ExecutionMode::Toggle;
+        let mut engine = Engine::new(vec![binding], start);
+        let mut events = vec![];
+        for (ms, button) in [
+            (0, Some(true)),
+            (100, Some(true)),
+            (200, Some(false)),
+            (500, None),
+            (600, None),
+            (700, Some(true)),
+            (701, Some(true)),
+            (702, Some(false)),
+            (1200, None),
+        ] {
+            let now = start + Duration::from_millis(ms);
+            let mut out = |key, down| {
+                events.push((ms, key, down));
+                Ok(())
+            };
+            if let Some(down) = button {
+                engine.button(Button::Left, down, now, &mut out).unwrap();
+            }
+            engine.tick(now, &mut out).unwrap();
+        }
+        assert_eq!(
+            events,
+            vec![
+                (0, Key::KeyA, true),
+                (500, Key::KeyA, false),
+                (600, Key::KeyA, true),
+                (700, Key::KeyA, false),
+            ]
+        );
+    }
+    #[test]
+    fn hold_and_toggle_bindings_preserve_each_others_shared_keys() {
+        let start = Instant::now();
+        let mut toggle = binding(Button::Left);
+        toggle.mode = ExecutionMode::Toggle;
+        let mut engine = Engine::new(vec![toggle, binding(Button::Right)], start);
+        let mut events = vec![];
+        for (ms, button, down) in [
+            (0, Button::Left, true),
+            (0, Button::Right, true),
+            (1, Button::Left, false),
+            (100, Button::Left, true),
+            (150, Button::Left, false),
+            (200, Button::Right, false),
+            (300, Button::Left, true),
+            (300, Button::Right, true),
+            (301, Button::Left, false),
+            (350, Button::Right, false),
+            (400, Button::Left, true),
+        ] {
+            let now = start + Duration::from_millis(ms);
+            let mut out = |key, down| {
+                events.push((ms, key, down));
+                Ok(())
+            };
+            engine.button(button, down, now, &mut out).unwrap();
+            engine.tick(now, &mut out).unwrap();
+        }
+        assert_eq!(
+            events,
+            vec![
+                (0, Key::KeyA, true),
+                (200, Key::KeyA, false),
+                (300, Key::KeyA, true),
+                (400, Key::KeyA, false),
+            ]
+        );
+    }
     fn repeat_binding() -> ResolvedBinding {
         ResolvedBinding {
             button: Button::Left,
+            mode: ExecutionMode::Hold,
             actions: vec![],
             repeats: vec![
                 ResolvedRepeat {
@@ -288,6 +377,80 @@ mod tests {
                     press_ms: 30,
                 },
             ],
+        }
+    }
+    #[test]
+    fn toggle_repeat_stop_and_restart_reset_the_repeat_timer() {
+        let start = Instant::now();
+        let mut binding = repeat_binding();
+        binding.mode = ExecutionMode::Toggle;
+        binding.repeats.truncate(1);
+        let mut engine = Engine::new(vec![binding], start);
+        let mut events = vec![];
+        for (ms, button) in [
+            (0, Some(true)),
+            (1, Some(false)),
+            (30, None),
+            (4000, None),
+            (4005, Some(true)),
+            (4006, Some(true)),
+            (8000, None),
+            (8500, Some(false)),
+            (9000, Some(true)),
+            (9001, Some(false)),
+            (9030, None),
+            (12999, None),
+            (13000, None),
+        ] {
+            let now = start + Duration::from_millis(ms);
+            let mut out = |key, down| {
+                events.push((ms, key, down));
+                Ok(())
+            };
+            if let Some(down) = button {
+                engine.button(Button::Left, down, now, &mut out).unwrap();
+            }
+            engine.tick(now, &mut out).unwrap();
+        }
+        assert_eq!(
+            events,
+            vec![
+                (0, Key::KeyR, true),
+                (30, Key::KeyR, false),
+                (4000, Key::KeyR, true),
+                (4005, Key::KeyR, false),
+                (9000, Key::KeyR, true),
+                (9030, Key::KeyR, false),
+                (13000, Key::KeyR, true),
+            ]
+        );
+    }
+    #[test]
+    fn global_stop_cancels_both_modes_and_resets_physical_press_edges() {
+        let start = Instant::now();
+        let mut toggle = repeat_binding();
+        toggle.mode = ExecutionMode::Toggle;
+        let mut engine = Engine::new(vec![toggle, binding(Button::Right)], start);
+        let mut events = vec![];
+        let mut out = |key, down| {
+            events.push((key, down));
+            Ok(())
+        };
+        for _ in 0..2 {
+            // No mouse-up between these iterations: stop must reset edge tracking.
+            engine.button(Button::Left, true, start, &mut out).unwrap();
+            engine.button(Button::Right, true, start, &mut out).unwrap();
+            engine.tick(start, &mut out).unwrap();
+            engine.stop(&mut out).unwrap();
+            engine
+                .tick(start + Duration::from_secs(10), &mut |_, _| {
+                    panic!("A global reset must cancel sequences and repeats")
+                })
+                .unwrap();
+        }
+        for key in [Key::KeyA, Key::KeyR, Key::KeyT] {
+            assert_eq!(events.iter().filter(|e| **e == (key, true)).count(), 2);
+            assert_eq!(events.iter().filter(|e| **e == (key, false)).count(), 2);
         }
     }
     #[test]

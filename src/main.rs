@@ -4,7 +4,6 @@ mod keys;
 mod platform;
 
 use config::Config;
-use rdev::EventType;
 use std::{
     io::{self, Read},
     path::PathBuf,
@@ -113,9 +112,10 @@ fn play(config: Config) -> Result<(), String> {
         let result = (|| -> Result<(), String> {
             while !STOP.load(Ordering::Relaxed) {
                 match rx.recv_timeout(Duration::from_millis(2)) {
-                    Ok((button, down)) => {
+                    Ok(platform::MouseInput::Button { button, down }) => {
                         engine.button(button, down, Instant::now(), &mut output)?
                     }
+                    Ok(platform::MouseInput::Reset) => engine.stop(&mut output)?,
                     Err(mpsc::RecvTimeoutError::Disconnected) => break,
                     Err(mpsc::RecvTimeoutError::Timeout) => {}
                 }
@@ -134,15 +134,8 @@ fn play(config: Config) -> Result<(), String> {
         // The event listener owns the OS run loop. Exit only after releasing keys.
         std::process::exit(if result.is_ok() { 0 } else { 1 });
     });
-    let listener = platform::listen(move |event| {
-        let message = match event.event_type {
-            EventType::ButtonPress(b) => Some((b, true)),
-            EventType::ButtonRelease(b) => Some((b, false)),
-            _ => None,
-        };
-        if let Some(message) = message {
-            let _ = tx.send(message);
-        }
+    let listener = platform::listen(move |input| {
+        let _ = tx.send(input);
     });
     listener_finished.store(true, Ordering::Relaxed);
     STOP.store(true, Ordering::Relaxed);

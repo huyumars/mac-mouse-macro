@@ -165,15 +165,17 @@ struct MacroWorkspace: View {
             }
             TextField("宏名称", text: Binding(get: { macro.name ?? macro.title }, set: { name in store.edit { $0.name = name } }))
                 .textFieldStyle(.plain).font(.system(size: 25, weight: .semibold)).padding(.top, 14).disabled(store.controlsLocked)
-            HStack(spacing: 10) {
-                Image(systemName: "repeat").foregroundColor(accent)
-                VStack(alignment: .leading, spacing: 4) {
-                    Text("按住时重复").font(.system(size: 12, weight: .semibold))
-                    Text("松开鼠标按钮，立即停止").font(.system(size: 10)).foregroundColor(subdued)
+            VStack(alignment: .leading, spacing: 9) {
+                HStack(spacing: 10) {
+                    Image(systemName: "repeat").foregroundColor(accent)
+                    Text("执行方式").font(.system(size: 12, weight: .semibold))
+                    Spacer()
+                    Picker("执行方式", selection: Binding(get: { macro.mode }, set: { mode in store.edit { $0.mode = mode } })) {
+                        ForEach(MacroExecutionMode.allCases, id: \.self) { mode in Text(mode.title).tag(mode) }
+                    }.labelsHidden().pickerStyle(.segmented).frame(width: 220)
                 }
-                Spacer()
-                Image(systemName: "checkmark.circle.fill").foregroundColor(accent)
-            }.padding(14).background(accent.opacity(0.06)).cornerRadius(8).padding(.top, 18)
+                Text(macro.mode.detail).font(.system(size: 10)).foregroundColor(subdued)
+            }.padding(14).background(accent.opacity(0.06)).cornerRadius(8).padding(.top, 18).disabled(store.controlsLocked)
             Picker("编辑内容", selection: $editingRepeats) {
                 Text("按键序列 (\(macro.keys.count))").tag(false)
                 Text("独立循环 (\(macro.repeatKeys.count))").tag(true)
@@ -256,7 +258,7 @@ struct MacroWorkspace: View {
             }.frame(maxHeight: .infinity)
             Button { store.addRepeatKey() } label: { Label("添加循环键", systemImage: "plus") }
                 .buttonStyle(ActionStyle()).disabled(store.controlsLocked)
-            Text("按住鼠标按钮后立即按一次，之后按各自周期重复。周期从本次按下计到下次按下；松开后全部停止，再按会重新计时。")
+            Text("启动时各按一次，之后按各自周期重复。周期从本次按下计到下次按下；停止时全部释放，再次启动重新计时。")
                 .font(.system(size: 10)).foregroundColor(subdued).lineSpacing(4)
         }.padding(.top, 14)
     }
