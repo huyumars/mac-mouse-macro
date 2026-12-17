@@ -98,11 +98,13 @@ fn play(bindings: Vec<config::ResolvedBinding>) -> Result<(), String> {
         );
     }
     // The UI owns the write end. Closing it, quitting, or crashing stops playback.
-    thread::spawn(|| {
+    let (tx, rx) = mpsc::channel();
+    let wake = tx.clone();
+    thread::spawn(move || {
         let _ = io::stdin().read(&mut [0]);
         STOP.store(true, Ordering::Relaxed);
+        let _ = wake.send(platform::MouseInput::Reset);
     });
-    let (tx, rx) = mpsc::channel();
     let listener_finished = Arc::new(AtomicBool::new(false));
     let finished = Arc::clone(&listener_finished);
     let worker = thread::spawn(move || {
@@ -110,7 +112,16 @@ fn play(bindings: Vec<config::ResolvedBinding>) -> Result<(), String> {
         let mut output = platform::simulate_key;
         let result = (|| -> Result<(), String> {
             while !STOP.load(Ordering::Relaxed) {
-                match rx.recv_timeout(Duration::from_millis(2)) {
+                // Signals only set STOP. Bound their latency even when idle.
+                let max_wait = Duration::from_millis(100);
+                let wait = engine.next_deadline().map_or(max_wait, |due| {
+                    due.saturating_duration_since(Instant::now()).min(max_wait)
+                });
+                let input = rx.recv_timeout(wait);
+                if STOP.load(Ordering::Relaxed) {
+                    break;
+                }
+                match input {
                     Ok(platform::MouseInput::Button { button, down }) => {
                         engine.button(button, down, Instant::now(), &mut output)?
                     }

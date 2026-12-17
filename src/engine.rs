@@ -172,6 +172,20 @@ impl Engine {
         }
         first_error.map_or(Ok(()), Err)
     }
+    pub fn next_deadline(&self) -> Option<Instant> {
+        self.playbacks
+            .iter()
+            .filter(|p| p.active)
+            .flat_map(|p| {
+                let sequence = (!p.binding.actions.is_empty()).then_some(p.due);
+                let repeats =
+                    p.repeats
+                        .iter()
+                        .map(|r| if r.held { r.release_due } else { r.next_press });
+                sequence.into_iter().chain(repeats)
+            })
+            .min()
+    }
     pub fn tick(
         &mut self,
         now: Instant,
@@ -399,6 +413,32 @@ mod tests {
             ],
         }
     }
+    #[test]
+    fn deadlines_track_active_sequences_releases_and_repeats() {
+        let start = Instant::now();
+        let at = |ms| start + Duration::from_millis(ms);
+        let mut engine = Engine::new(vec![repeat_binding(), binding(Button::Right)], start);
+        let mut emit = |_, _| Ok(());
+        assert_eq!(engine.next_deadline(), None);
+        engine.button(Button::Left, true, start, &mut emit).unwrap();
+        assert_eq!(engine.next_deadline(), Some(start));
+        engine.tick(start, &mut emit).unwrap();
+        assert_eq!(engine.next_deadline(), Some(at(30)));
+        engine.tick(at(30), &mut emit).unwrap();
+        assert_eq!(engine.next_deadline(), Some(at(4000)));
+        engine
+            .button(Button::Right, true, at(40), &mut emit)
+            .unwrap();
+        engine.tick(at(40), &mut emit).unwrap();
+        assert_eq!(engine.next_deadline(), Some(at(540)));
+        engine
+            .button(Button::Right, false, at(50), &mut emit)
+            .unwrap();
+        assert_eq!(engine.next_deadline(), Some(at(4000)));
+        engine.stop(&mut emit).unwrap();
+        assert_eq!(engine.next_deadline(), None);
+    }
+
     #[test]
     fn toggle_repeat_stop_and_restart_reset_the_repeat_timer() {
         let start = Instant::now();
