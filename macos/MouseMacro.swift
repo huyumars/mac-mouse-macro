@@ -27,11 +27,23 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
     func windowShouldClose(_ sender: NSWindow) -> Bool { NSApp.terminate(nil); return false }
     func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
         store.finishCapture()
+        if store.configBusy {
+            store.quitAfterConfig { sender.reply(toApplicationShouldTerminate: $0) }
+            return .terminateLater
+        }
         if store.dirty {
             let alert = NSAlert(); alert.messageText = "保存对宏的修改？"
             alert.addButton(withTitle: "保存并退出"); alert.addButton(withTitle: "取消"); alert.addButton(withTitle: "不保存")
             switch alert.runModal() {
-            case .alertFirstButtonReturn: if !store.save() { return .terminateCancel }
+            case .alertFirstButtonReturn:
+                // Validation can fail immediately. Reply only after returning terminateLater.
+                DispatchQueue.main.async { [store] in
+                    store.save { saved in
+                        guard saved else { sender.reply(toApplicationShouldTerminate: false); return }
+                        store.stopPlayback { sender.reply(toApplicationShouldTerminate: true) }
+                    }
+                }
+                return .terminateLater
             case .alertSecondButtonReturn: return .terminateCancel
             default: break
             }

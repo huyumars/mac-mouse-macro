@@ -138,7 +138,12 @@ final class MacroStore: ObservableObject {
     @Published var permissionStatus: PermissionStatus?
     @Published var permissionBusy = false
     @Published var permissionMessage = ""
-    @Published var document = MacroDocument()
+    @Published var document = MacroDocument() {
+        didSet { revision &+= 1 }
+    }
+    private var revision: UInt64 = 0
+    @Published private(set) var configBusy = false
+    private var pendingQuit: (() -> Void)?
     @Published var selectedID: UUID?
     @Published var dirty = false
     @Published var loaded = false
@@ -168,11 +173,13 @@ final class MacroStore: ObservableObject {
     private var captureRequest = UUID()
     let configURL: URL
     let engineURL: URL
-    init(configURL: URL = FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent(".config/mousehelper/config.toml"), engineURL: URL = Bundle.main.bundleURL.appendingPathComponent("Contents/MacOS/mouseHelper-engine")) {
+    private let conversionTimeout: TimeInterval
+    init(configURL: URL = FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent(".config/mousehelper/config.toml"), engineURL: URL = Bundle.main.bundleURL.appendingPathComponent("Contents/MacOS/mouseHelper-engine"), conversionTimeout: TimeInterval = 15) {
         self.configURL = configURL; self.engineURL = engineURL
+        self.conversionTimeout = conversionTimeout
     }
     var selected: MacroBinding? { document.bindings.first { $0.id == selectedID } }
-    var controlsLocked: Bool { recording || detecting || stopping }
+    var controlsLocked: Bool { recording || detecting || stopping || configBusy }
     var sequencePeriodMS: Int {
         guard let macro = selected, !macro.keys.isEmpty else { return 0 }
         let gap = macro.intervalMS ?? document.intervalMS
@@ -239,7 +246,7 @@ final class MacroStore: ObservableObject {
     private func checkSize(_ data: Data) throws {
         guard data.count <= 4 * 1024 * 1024 else { throw failure("宏内容超过 4 MiB，请减少按键事件。") }
     }
-    func backend(_ arguments: [String], input: Data? = nil) throws -> Data {
+    private func backend(_ arguments: [String], input: Data? = nil) throws -> Data {
         if let input = input { try checkSize(input) }
         // Files avoid pipe deadlocks when a large recording is being converted.
         let dir = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
@@ -251,7 +258,16 @@ final class MacroStore: ObservableObject {
         defer { try? stdin.close(); try? stdout.close(); try? stderr.close() }
         let p = Process(); p.executableURL = engineURL; p.arguments = arguments
         p.standardInput = stdin; p.standardOutput = stdout; p.standardError = stderr
-        try p.run(); p.waitUntilExit()
+        let finished = DispatchSemaphore(value: 0)
+        p.terminationHandler = { _ in finished.signal() }
+        try p.run()
+        // System permission requests may wait for the user. Only bound conversions.
+        let converting = arguments.first == "--ui-encode" || arguments.first == "--ui-decode"
+        if finished.wait(timeout: converting ? .now() + conversionTimeout : .distantFuture) == .timedOut {
+            // Conversion helpers never own playback keys and may be suspended.
+            if p.isRunning { _ = Darwin.kill(p.processIdentifier, SIGKILL) }
+            throw failure("设置转换超时，原文件未更改。请重试。")
+        }
         if p.terminationStatus != 0 {
             let diagnostic = String(decoding: try Data(contentsOf: errURL), as: UTF8.self)
             throw failure(friendly(diagnostic))
@@ -269,38 +285,88 @@ final class MacroStore: ObservableObject {
         if diagnostic.contains("has no keys") { return "宏中还没有按键，请录制或添加按键后保存。" }
         return "无法读取或保存宏设置。请检查现有设置是否有效，以及应用是否有文件访问权限。"
     }
-    func load() {
-        finishCapture()
-        do {
-            let disk = FileManager.default.fileExists(atPath: configURL.path) ? try String(contentsOf: configURL, encoding: .utf8) : nil
-            let decoded: MacroDocument
-            if let disk = disk {
-                decoded = try JSONDecoder().decode(MacroDocument.self, from: backend(["--ui-decode"], input: Data(disk.utf8)))
-            } else {
-                decoded = MacroDocument()
-            }
-            document = decoded; selectedID = document.bindings.first?.id; loadedText = disk
-            loaded = true; dirty = false; NSApp.mainWindow?.isDocumentEdited = false
-            message = "选择一个宏，设置触发按钮和按键序列。"
-        } catch { self.error = error.localizedDescription }
+    private func diskText() throws -> String? {
+        guard FileManager.default.fileExists(atPath: configURL.path) else { return nil }
+        return try String(contentsOf: configURL, encoding: .utf8)
     }
-    @discardableResult func save() -> Bool {
+    private func performConfigIO<T>(_ work: @escaping () throws -> T,
+                                    completion: @escaping (Result<T, Error>) -> Void) {
+        configBusy = true
+        DispatchQueue.global(qos: .userInitiated).async {
+            let result = Result { try work() }
+            DispatchQueue.main.async {
+                self.configBusy = false
+                completion(result)
+                let finished = self.pendingQuit
+                self.pendingQuit = nil
+                finished?()
+            }
+        }
+    }
+    func load() {
+        guard !configBusy else { return }
         finishCapture()
-        guard loaded else { error = "设置尚未成功读取，请重新加载后再试。"; return false }
-        if let empty = document.bindings.first(where: { $0.keys.isEmpty && $0.repeatKeys.isEmpty }) { selectedID = empty.id; error = "“\(empty.title)”还没有按键，请录制或添加循环按键。"; return false }
-        do {
-            let encoded = try backend(["--ui-encode"], input: JSONEncoder().encode(document))
+        let requestedRevision = revision
+        message = "正在读取设置…"
+        performConfigIO({ [self] () throws -> (String?, MacroDocument) in
+            guard let disk = try diskText() else { return (nil, MacroDocument()) }
+            let data = try backend(["--ui-decode"], input: Data(disk.utf8))
+            return (disk, try JSONDecoder().decode(MacroDocument.self, from: data))
+        }) { [self] result in
+            guard revision == requestedRevision else {
+                message = "读取期间有新编辑，已保留当前内容。"
+                return
+            }
+            switch result {
+            case .success(let (disk, decoded)):
+                document = decoded; selectedID = decoded.bindings.first?.id; loadedText = disk
+                loaded = true; dirty = false; NSApp.mainWindow?.isDocumentEdited = false
+                message = "选择一个宏，设置触发按钮和按键序列。"
+            case .failure(let reason):
+                message = "读取失败。"; error = reason.localizedDescription
+            }
+        }
+    }
+    func save(completion: @escaping (Bool) -> Void = { _ in }) {
+        guard !configBusy else { completion(false); return }
+        finishCapture()
+        guard loaded else {
+            error = "设置尚未成功读取，请重新加载后再试。"
+            completion(false); return
+        }
+        if let empty = document.bindings.first(where: { $0.keys.isEmpty && $0.repeatKeys.isEmpty }) {
+            selectedID = empty.id; error = "“\(empty.title)”还没有按键，请录制或添加循环按键。"
+            completion(false); return
+        }
+        let snapshot = document, savedRevision = revision, expectedText = loadedText
+        message = "正在保存设置…"
+        performConfigIO({ [self] in
+            let encoded = try backend(["--ui-encode"], input: JSONEncoder().encode(snapshot))
             // Pretty-printed TOML can exceed the input limit even when JSON fits.
             try checkSize(encoded)
-            let text = String(decoding: encoded, as: UTF8.self)
-            let current = FileManager.default.fileExists(atPath: configURL.path) ? try String(contentsOf: configURL, encoding: .utf8) : nil
-            guard current == loadedText else { throw failure("设置已被其他程序修改。当前编辑仍保留，请重新加载最新设置后再编辑。") }
+            guard try diskText() == expectedText else {
+                throw failure("设置已被其他程序修改。当前编辑仍保留，请重新加载最新设置后再编辑。")
+            }
             try FileManager.default.createDirectory(at: configURL.deletingLastPathComponent(), withIntermediateDirectories: true)
-            try text.write(to: configURL, atomically: true, encoding: .utf8)
-            loadedText = text; dirty = false; NSApp.mainWindow?.isDocumentEdited = false
-            message = running ? "已保存。停止后重新启用，以应用修改。" : "所有宏已保存。"
-            return true
-        } catch { self.error = error.localizedDescription; return false }
+            try encoded.write(to: configURL, options: .atomic)
+            return String(decoding: encoded, as: UTF8.self)
+        }) { [self] result in
+            switch result {
+            case .success(let text):
+                loadedText = text
+                guard savedRevision == revision else {
+                    changed()
+                    message = "已保存之前的版本。新修改仍未保存。"
+                    completion(false); return
+                }
+                dirty = false; NSApp.mainWindow?.isDocumentEdited = false
+                message = running ? "已保存。停止后重新启用，以应用修改。" : "所有宏已保存。"
+                completion(true)
+            case .failure(let reason):
+                message = "保存失败。"; error = reason.localizedDescription
+                completion(false)
+            }
+        }
     }
     func openPermissions() {
         finishCapture()
@@ -343,11 +409,22 @@ final class MacroStore: ObservableObject {
     func revealCurrentApplication() {
         NSWorkspace.shared.activateFileViewerSelecting([Bundle.main.bundleURL])
     }
+    func quitAfterConfig(completion: @escaping (Bool) -> Void) {
+        pendingQuit = { [weak self] in
+            guard let self = self, !self.dirty else { completion(false); return }
+            self.stopPlayback { completion(true) }
+        }
+    }
     func togglePlayback() {
         guard !stopping else { return }
         if running { stopPlayback(); return }
         guard !document.bindings.isEmpty else { error = "先创建一个宏，再启用鼠标绑定。"; return }
-        guard save() else { return }
+        save { [weak self] saved in
+            guard let self = self, saved, self.pendingQuit == nil else { return }
+            self.startPlayback()
+        }
+    }
+    private func startPlayback() {
         let p = Process(); p.executableURL = engineURL; p.arguments = ["--play", configURL.path]
         let pipe = Pipe(), output = Pipe(); control = pipe; p.standardInput = pipe; p.standardOutput = output; p.standardError = output
         p.terminationHandler = { [weak self] ended in

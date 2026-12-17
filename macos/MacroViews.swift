@@ -54,7 +54,7 @@ struct MacroWorkspace: View {
                         Image(systemName: "computermouse").font(.system(size: 58, weight: .ultraLight)).foregroundColor(accent)
                         Text("为你的鼠标添加第一个宏").font(.system(size: 23, weight: .medium))
                         Text("选择按钮，录制按键，让重复操作自动完成。").foregroundColor(subdued)
-                        Button("新建宏") { store.addMacro() }.buttonStyle(ActionStyle(primary: true)).disabled(!store.loaded)
+                        Button("新建宏") { store.addMacro() }.buttonStyle(ActionStyle(primary: true)).disabled(!store.loaded || store.controlsLocked)
                     }.frame(maxWidth: .infinity, maxHeight: .infinity)
                 }
             }.frame(maxWidth: .infinity, maxHeight: .infinity)
@@ -85,7 +85,7 @@ struct MacroWorkspace: View {
             Circle().fill(store.running ? accent : subdued).frame(width: 6, height: 6)
             Text(store.stopping ? "正在停止" : store.running ? "已启用" : "未启用").font(.system(size: 11)).foregroundColor(subdued)
             Button(store.stopping ? "停止中…" : store.running ? "停止宏" : "启用宏") { store.togglePlayback() }
-                .buttonStyle(ActionStyle(primary: true)).disabled(!store.loaded || store.controlsLocked)
+                .buttonStyle(ActionStyle(primary: true)).disabled(store.running ? store.stopping : !store.loaded || store.controlsLocked)
         }.padding(.horizontal, 25).frame(height: 72)
     }
     private var sidebar: some View {
@@ -225,7 +225,7 @@ struct MacroWorkspace: View {
             HStack(spacing: 8) {
                 Button { if store.recording { store.finishCapture() } else { store.startRecording() } } label: {
                     Label(store.recording ? "结束录制" : "录制按键", systemImage: store.recording ? "stop.fill" : "record.circle")
-                }.buttonStyle(ActionStyle(primary: store.recording)).disabled(store.detecting || store.stopping)
+                }.buttonStyle(ActionStyle(primary: store.recording)).disabled(store.detecting || store.stopping || store.configBusy)
                 Button { store.addStep() } label: { Label("添加按键", systemImage: "plus") }.buttonStyle(ActionStyle()).disabled(store.controlsLocked)
                 Spacer(minLength: 0)
             }.padding(.top, 12)
